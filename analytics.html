@@ -147,6 +147,30 @@ details summary{cursor:pointer;font-size:12px;color:var(--text-secondary);paddin
 .tip-note{font-size:12px;color:var(--text-secondary);background:var(--surface-2);border:1px solid var(--border);border-radius:8px;padding:10px 12px;margin-top:12px}
 .tip-note code{font-size:11.5px;word-break:break-all}
 @media (max-width:600px){.lb-out{flex-direction:column}}
+
+/* Ad performance */
+.since{font-size:12px;color:var(--text-secondary);margin:-10px 0 16px}
+.adcards{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;margin-bottom:16px}
+.adcard{background:var(--surface-1);border:1px solid var(--border);border-radius:12px;padding:16px 18px}
+.adcard h3{margin:0;font-size:15px;display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.adcard h3 span{font-size:12px;font-weight:600;color:var(--text-muted)}
+.adcard .big{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:12px 0}
+.adcard .big div{background:var(--surface-2);border-radius:8px;padding:8px 10px}
+.adcard .big b{display:block;font-size:18px;font-variant-numeric:tabular-nums;letter-spacing:-.01em}
+.adcard .big small{font-size:11px;color:var(--text-muted);font-weight:600;text-transform:uppercase;letter-spacing:.04em}
+.adcard dl{display:grid;grid-template-columns:1fr auto;gap:5px 12px;margin:0;font-size:13px}
+.adcard dt{color:var(--text-secondary)}
+.adcard dd{margin:0;text-align:right;font-variant-numeric:tabular-nums;font-weight:600}
+.adcard dt.sep,.adcard dd.sep{border-top:1px solid var(--border);padding-top:7px;margin-top:3px}
+.adcard .none{font-size:12px;color:var(--text-muted);margin-top:10px}
+.adform{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.adform label{display:grid;gap:5px;font-size:12px;font-weight:600;color:var(--text-secondary)}
+.adform .full{grid-column:1/-1}
+.adform input,.adform select{background:var(--surface-2);border:1px solid var(--border);color:var(--text-primary);border-radius:8px;padding:8px 10px;font:inherit;font-size:13px;min-width:0}
+.adform-actions{display:flex;gap:10px;align-items:center;margin-top:14px;flex-wrap:wrap}
+.adform-msg{font-size:13px;color:var(--text-secondary)}
+.adform-msg.err{color:#e34948}
+.linkbtn{border:0;background:none;color:#e34948;font:inherit;font-size:12px;font-weight:600;cursor:pointer;padding:0}
 </style>
 </head>
 <body>
@@ -180,13 +204,15 @@ details summary{cursor:pointer;font-size:12px;color:var(--text-secondary);paddin
       <button class="btn primary" id="apply" type="button">Apply</button>
       <span class="spacer"></span>
       <button class="btn" id="csv" type="button">Export CSV</button>
+      <button class="btn" id="reset" type="button" title="Archive this brand's visits so far and count from now">Start fresh…</button>
     </div>
 
     <div id="nodata" class="banner hide"></div>
     <div id="tiles" class="tiles"></div>
 
     <nav class="tabs" id="tabs" role="tablist">
-      <button role="tab" data-tab="overview" aria-selected="true">Overview</button>
+      <button role="tab" data-tab="ads" aria-selected="true">Ad performance</button>
+      <button role="tab" data-tab="overview" aria-selected="false">Overview</button>
       <button role="tab" data-tab="social" aria-selected="false">Social &amp; promotions</button>
       <button role="tab" data-tab="acquisition" aria-selected="false">Acquisition</button>
       <button role="tab" data-tab="behaviour" aria-selected="false">Behaviour</button>
@@ -213,7 +239,7 @@ details summary{cursor:pointer;font-size:12px;color:var(--text-secondary);paddin
 
 <script src="assets/js/shared.js"></script>
 <script src="assets/js/booking-shared.js"></script>
-<script src="assets/js/site-analytics-page.js?v=20261029-allrows"></script>
+<script src="assets/js/site-analytics-page.js?v=20261126-ads"></script>
 <script src="assets/js/skybook-support.js?v=20261007-support" defer></script>
 </body>
 </html>

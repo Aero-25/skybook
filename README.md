@@ -21,7 +21,7 @@ SkyBook is the small booking console behind the public **True Travel** and **Ive
 | `login.html` | Sign in (`assets/js/skybook-login.js`) |
 | `design-admin.html`, `tour-editor.html` | Design Studio for the public sites (`assets/js/admin.js`, `assets/css/admin.css`) |
 | `booking-admin.html` | The console page (`assets/js/skybook-admin.js`, `assets/css/skybook.css`) |
-| `analytics.html` | Website traffic analytics for both brands |
+| `analytics.html` | Website traffic analytics for both brands. Opens on **Ad performance**: one card per ad platform (TikTok, Facebook, Instagram, GetYourGuide, Google) with spend, clicks, website visits, enquiries, bookings (online, by staff via "Heard about us" / GetYourGuide as agent, and reported by the platform), cost per booking and return on ad spend. Spend, impressions and clicks are entered from each platform's ads dashboard (`marketing_ad_results`). **Start fresh…** (managers) archives a brand's visits into `site_visits_archive` / `site_events_archive` and counts from that moment (`analytics_since` setting). |
 | `portal.html`, `review.html` | Guest-facing pages linked from emails (use `assets/css/booking.css`) |
 | `assets/js/booking-shared.js`, `assets/js/shared.js` | Shared Supabase / booking-api client used by the console and both public sites |
 | `assets/js/skybook-support.js` | The "Report an issue" bubble on signed-in pages: screenshot, mark-up and support ticket email (see `docs/support-tickets.md`) |

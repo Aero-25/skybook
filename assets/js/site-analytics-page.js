@@ -10,7 +10,7 @@
   const $ = id => document.getElementById(id);
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-  const state = { brand: 'iventure', from: '', to: '', tab: 'overview', data: null };
+  const state = { brand: 'iventure', from: '', to: '', tab: 'ads', data: null };
 
   const fmt = n => Number(n || 0).toLocaleString('en-GB');
   const dur = s => {
@@ -62,6 +62,19 @@
     if (res.status === 401 || res.status === 403) throw new Error('AUTH');
     if (!res.ok) throw new Error(`Analytics request failed (${res.status}).`);
     return res.json();
+  }
+
+  async function api(method, path, body) {
+    const cfg = booking.readConfig();
+    const jwt = await token();
+    const res = await fetch(`${cfg.apiBase}${path}`, {
+      method,
+      headers: { Authorization: `Bearer ${jwt}`, 'x-brand-code': state.brand, apikey: cfg.supabaseAnonKey || '', 'Content-Type': 'application/json' },
+      body: body ? JSON.stringify(body) : undefined
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(out.error || out.message || `Request failed (${res.status}).`);
+    return out;
   }
 
   /* ---- Ranked bars: single series, every bar directly labelled ---- */
@@ -202,7 +215,7 @@
   };
   // Where the guest heard about the business, as asked by staff on the booking form.
   const HEARD = {
-    tiktok: 'TikTok', instagram: 'Instagram', facebook: 'Facebook', google: 'Google search', website: 'Our website',
+    tiktok: 'TikTok', instagram: 'Instagram', facebook: 'Facebook', google: 'Google search', getyourguide: 'GetYourGuide', website: 'Our website',
     word_of_mouth: 'Friend / word of mouth', returning: 'Returning guest', hotel: 'Hotel / lodge / guesthouse',
     agent: 'Tour agent / reseller', travel_site: 'TripAdvisor / travel site', walk_in: 'Walk-in / saw us in town', other: 'Other'
   };
@@ -323,8 +336,122 @@
       + linkBuilder();
   }
 
+  /* ---- Ad performance: one card per platform ---- */
+  const AD_PLATFORM_OPTIONS = ['TikTok', 'Facebook', 'Instagram', 'GetYourGuide', 'Google', 'Viator', 'TripAdvisor'];
+  state.adForm = { platform: 'TikTok', campaign: '', period_start: '', period_end: '', spend: '', impressions: '', clicks: '', platform_bookings: '', platform_revenue: '', notes: '', msg: '', err: false };
+  const pct = (a, b) => b ? (Math.round((a / b) * 1000) / 10) + '%' : '—';
+  const per = (spend, n, cur) => spend && n ? money(spend / n, cur) : '—';
+  const roas = (rev, spend) => spend ? (rev / spend).toFixed(2) + '×' : '—';
+
+  function adCard(r, cur, metaUnsplit) {
+    const enquiries = r.contacts || 0;
+    const hasReport = r.entries > 0;
+    const row = (k, v, sep) => `<dt${sep ? ' class="sep"' : ''}>${esc(k)}</dt><dd${sep ? ' class="sep"' : ''}>${esc(v)}</dd>`;
+    const website = r.platform === 'GetYourGuide'
+      ? row('Bookings on GetYourGuide', fmt(r.platform_bookings), true) + row('Staff bookings via GetYourGuide', fmt(r.staff_bookings))
+      : row('Website visits', fmt(r.visits), true)
+        + row('…of which tagged as ads', r.ad_visits ? fmt(r.ad_visits) : '—')
+        + row('Engaged visits', `${fmt(r.engaged_visits)} (${pct(r.engaged_visits, r.visits)})`)
+        + row('WhatsApp taps', fmt(r.whatsapp))
+        + row('Calls & emails', fmt(Math.max(0, enquiries - (r.whatsapp || 0))))
+        + row('Online bookings', fmt(r.online_bookings))
+        + row('Staff bookings (heard about us)', fmt(r.staff_bookings))
+        + (r.platform_bookings ? row('Bookings reported by platform', fmt(r.platform_bookings)) : '');
+    const note = !hasReport
+      ? `<p class="none">No ad results entered for ${esc(r.platform)} in this period — add spend, impressions and clicks below to see cost per booking and return on ad spend.</p>`
+      : '';
+    const unsplit = metaUnsplit && (r.platform === 'Facebook' || r.platform === 'Instagram')
+      ? `<p class="none">Plus ${fmt(metaUnsplit)} visit${metaUnsplit === 1 ? '' : 's'} from a Meta link where Facebook and Instagram can’t be told apart — tag your Meta ads (see below) to split them.</p>` : '';
+    return `<article class="adcard">
+      <h3>${esc(r.platform)}<span>${hasReport ? 'spent ' + esc(money(r.spend, cur)) : 'no spend entered'}</span></h3>
+      <div class="big">
+        <div><small>Bookings</small><b>${fmt(r.bookings)}</b></div>
+        <div><small>Revenue</small><b>${esc(Number(r.revenue || 0).toLocaleString('en-GB', { maximumFractionDigits: 0 }))}</b></div>
+        <div><small>Return</small><b>${esc(roas(r.revenue, r.spend))}</b></div>
+      </div>
+      <dl>
+        ${row('Impressions', hasReport ? fmt(r.impressions) : '—')}
+        ${row('Clicks', hasReport ? fmt(r.clicks) : '—')}
+        ${row('Click-through rate', hasReport ? pct(r.clicks, r.impressions) : '—')}
+        ${row('Cost per click', per(r.spend, r.clicks, cur))}
+        ${website}
+        ${row('Cost per enquiry', r.platform === 'GetYourGuide' ? '—' : per(r.spend, enquiries, cur), true)}
+        ${row('Cost per booking', per(r.spend, r.bookings, cur))}
+        ${row('Revenue', money(r.revenue, cur))}
+      </dl>${note}${unsplit}
+    </article>`;
+  }
+
+  function adForm() {
+    const f = state.adForm, opt = AD_PLATFORM_OPTIONS.map(p => `<option${p === f.platform ? ' selected' : ''}>${esc(p)}</option>`).join('');
+    const inp = (k, label, type, ph, cls) => `<label${cls ? ` class="${cls}"` : ''}>${esc(label)}<input data-ad="${k}" type="${type}" ${type === 'number' ? 'min="0" step="any" inputmode="decimal"' : ''} value="${esc(f[k])}" placeholder="${esc(ph || '')}"></label>`;
+    return `<div class="adform">
+        <label>Platform<select data-ad="platform">${opt}</select></label>
+        ${inp('period_start', 'From', 'date')}
+        ${inp('period_end', 'To', 'date')}
+        ${inp('spend', 'Amount spent (NAD)', 'number', '0.00')}
+        ${inp('impressions', 'Impressions', 'number', '0')}
+        ${inp('clicks', 'Link clicks', 'number', '0')}
+        ${inp('platform_bookings', 'Bookings on the platform', 'number', 'GetYourGuide only')}
+        ${inp('platform_revenue', 'Revenue on the platform (NAD)', 'number', 'GetYourGuide only')}
+        ${inp('campaign', 'Campaign (optional)', 'text', 'e.g. December kayak promo')}
+        ${inp('notes', 'Notes (optional)', 'text', '', 'full')}
+      </div>
+      <div class="adform-actions"><button class="btn primary" type="button" data-ad="save">Save ad results</button><span class="adform-msg${f.err ? ' err' : ''}" id="admsg">${esc(f.msg)}</span></div>`;
+  }
+
+  function adsSection(d) {
+    const a = d.ads || {}, cur = (d.totals || {}).currency, rows = a.rows || [];
+    const sum = k => rows.reduce((t, r) => t + Number(r[k] || 0), 0);
+    const spend = sum('spend'), revenueTotal = sum('revenue'), bookingsTotal = sum('bookings');
+    const tile = (k, v, n) => `<div class="tile"><div class="k">${esc(k)}</div><div class="v${String(v).length > 12 ? ' long' : ''}">${esc(v)}</div><div class="n">${esc(n)}</div></div>`;
+    const tiles = '<div class="tiles" style="margin:0 0 16px">'
+      + tile('Ad spend', money(spend, cur), 'entered ad results, this period')
+      + tile('Ad clicks', fmt(sum('clicks')), `${fmt(sum('impressions'))} impressions`)
+      + tile('Website visits', fmt(sum('visits')), 'from these platforms')
+      + tile('Enquiries', fmt(sum('contacts')), 'WhatsApp, call and email taps')
+      + tile('Bookings', fmt(bookingsTotal), 'online, by staff and on the platform')
+      + tile('Revenue', money(revenueTotal, cur), 'from those bookings')
+      + tile('Cost per booking', per(spend, bookingsTotal, cur), 'spend ÷ bookings')
+      + tile('Return on ad spend', roas(revenueTotal, spend), 'revenue ÷ spend')
+      + '</div>';
+    const wide = (t, desc, inner, id) => `<section class="panel"${id ? ` id="${id}"` : ''}><h2>${esc(t)}</h2><p class="desc">${esc(desc)}</p>${inner}</section>`;
+    const compare = detailTable(rows, [
+      { h: 'Platform', k: 'platform' },
+      { h: 'Spend', k: 'spend', n: 1, f: r => r.entries ? money(r.spend, cur) : '—' },
+      { h: 'Clicks', k: 'clicks', n: 1, f: r => r.entries ? fmt(r.clicks) : '—' },
+      { h: 'CTR', k: 'ctr', n: 1, f: r => r.entries ? pct(r.clicks, r.impressions) : '—' },
+      { h: 'Site visits', k: 'visits', n: 1, f: r => fmt(r.visits) },
+      { h: 'Enquiries', k: 'contacts', n: 1, f: r => fmt(r.contacts) },
+      { h: 'Bookings', k: 'bookings', n: 1, f: r => fmt(r.bookings) },
+      { h: 'Revenue', k: 'revenue', n: 1, f: r => r.revenue ? money(r.revenue, cur) : '—' },
+      { h: 'Cost / booking', k: 'cpb', n: 1, f: r => per(r.spend, r.bookings, cur) },
+      { h: 'Return', k: 'roas', n: 1, f: r => roas(r.revenue, r.spend) }
+    ]);
+    const entries = (a.entries || []).length
+      ? '<div class="scrollx"><table><thead><tr><th>Platform</th><th>Period</th><th>Campaign</th><th class="n">Spend</th><th class="n">Impr.</th><th class="n">Clicks</th><th class="n">Platform bookings</th><th></th></tr></thead><tbody>'
+        + a.entries.map(e => `<tr><td>${esc(e.platform)}</td><td>${esc(e.period_start)} → ${esc(e.period_end)}</td><td>${esc(e.campaign || '—')}</td><td class="n">${esc(money(e.spend, cur))}</td><td class="n">${fmt(e.impressions)}</td><td class="n">${fmt(e.clicks)}</td><td class="n">${e.platform_bookings ? fmt(e.platform_bookings) : '—'}</td><td class="n"><button class="linkbtn" type="button" data-ad-del="${esc(e.id)}">Delete</button></td></tr>`).join('')
+        + '</tbody></table></div>'
+      : '<p class="empty">No ad results entered for this period yet.</p>';
+    const tagging = `<div class="tip-note"><b>Tag every ad’s link so its visits count as ads.</b>
+      <br>TikTok Ads Manager → ad → URL parameters: <code>utm_source=tiktok&amp;utm_medium=paid&amp;utm_campaign=__CAMPAIGN_NAME__</code>
+      <br>Meta Ads Manager (Facebook &amp; Instagram) → ad → Tracking → URL parameters: <code>utm_source={{site_source_name}}&amp;utm_medium=paid&amp;utm_campaign={{campaign.name}}&amp;utm_content={{ad.name}}</code>
+      <br>Google Ads tags clicks itself. GetYourGuide sends no visits to the website: enter its bookings and revenue from the GetYourGuide supplier portal above, and put <b>GetYourGuide</b> as the Agent on bookings staff enter for GetYourGuide guests.</div>`;
+    return tiles
+      + `<div class="adcards">${rows.map(r => adCard(r, cur, a.meta_unsplit_visits)).join('')}</div>`
+      + wide('Platforms side by side', 'Spend and clicks from the ad platforms; visits, enquiries and bookings from SkyBook', compare)
+      + `<div class="grid2">`
+      + wide('Bookings by platform', 'Online, staff and platform bookings together', bars(rows.filter(r => r.bookings).map(r => ({ label: r.platform, count: r.bookings }))))
+      + wide('Revenue by platform', 'From those bookings', revenue(rows.filter(r => r.revenue).map(r => ({ label: r.platform, count: r.bookings, revenue: r.revenue })), cur))
+      + `</div>`
+      + wide('Website visits by platform over time', 'When each platform brought people to the site', socialDaily(a.daily, (a.platforms || []).filter(p => p !== 'GetYourGuide')))
+      + wide('Enter ad results', 'Copy spend, impressions and clicks from each platform’s ads dashboard for any period (a week, a month). A period that only partly falls in the dates above is counted in proportion.', adForm() + tagging, 'adresults')
+      + wide('Ad results entered', 'Entries that fall in the dates above', entries);
+  }
+
   function sections(d) {
     const cur = (d.totals || {}).currency;
+    if (state.tab === 'ads') return { grid: '', wide: adsSection(d) };
     const P = (t, desc, rows, head, lab) => panel(t, desc, rows, head, lab);
     const wide = (t, desc, inner) => `<section class="panel"><h2>${esc(t)}</h2><p class="desc">${esc(desc)}</p>${inner}</section>`;
 
@@ -438,6 +565,10 @@
     state.data = d;
     tiles(d);
     timeline(d.timeline || []);
+    const since = (d.range || {}).since;
+    let sinceEl = $('since');
+    if (!sinceEl) { sinceEl = document.createElement('p'); sinceEl.id = 'since'; sinceEl.className = 'since'; $('tiles').after(sinceEl); }
+    sinceEl.textContent = since ? `Counting from ${new Date(since).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })} — the last fresh start. Nothing from before then is included.` : '';
 
     const s = sections(d);
     $('panels').innerHTML = s.grid;
@@ -487,6 +618,8 @@
     ((d.social || {}).daily || []).forEach(p => (d.social.platforms || []).forEach(name => rows.push([`daily_${name.toLowerCase()}_visits`, p.date, p[name] || 0, ''])));
     (d.page_table || []).forEach(r => rows.push(['page_detail', r.label, r.count,
       `entries=${r.entries};exits=${r.exits};exit_rate=${r.exit_rate}%;avg_s=${r.avg_seconds};avg_scroll=${r.avg_scroll}%`]));
+    ((d.ads || {}).rows || []).forEach(r => rows.push(['ad_platform', r.platform, r.bookings,
+      `spend=${r.spend};impressions=${r.impressions};clicks=${r.clicks};site_visits=${r.visits};ad_visits=${r.ad_visits};engaged_visits=${r.engaged_visits};whatsapp_taps=${r.whatsapp};contact_taps=${r.contacts};online_bookings=${r.online_bookings};staff_bookings=${r.staff_bookings};platform_bookings=${r.platform_bookings};revenue=${r.revenue}`]));
     Object.entries(d.totals || {}).forEach(([k, v]) => rows.push(['total', k, v, '']));
     Object.entries(d.speed || {}).forEach(([k, v]) => rows.push(['speed_ms', k, v, '']));
     (d.timeline || []).forEach(p => {
@@ -560,6 +693,42 @@
       btn.textContent = 'Copied ✓';
       setTimeout(() => { btn.textContent = 'Copy link'; }, 1600);
     });
+    // Ad results form (also re-rendered with the tab).
+    const adInput = ev => {
+      const el = ev.target && ev.target.closest && ev.target.closest('[data-ad]');
+      if (!el || el.dataset.ad === 'save') return;
+      state.adForm[el.dataset.ad] = el.value;
+    };
+    $('wide').addEventListener('input', adInput);
+    $('wide').addEventListener('change', adInput);
+    $('wide').addEventListener('click', async ev => {
+      const save = ev.target && ev.target.closest && ev.target.closest('[data-ad="save"]');
+      const del = ev.target && ev.target.closest && ev.target.closest('[data-ad-del]');
+      const f = state.adForm;
+      if (save) {
+        save.disabled = true;
+        try {
+          await api('POST', '/admin/ad-results', { ...f, brand: state.brand });
+          Object.assign(f, { campaign: '', spend: '', impressions: '', clicks: '', platform_bookings: '', platform_revenue: '', notes: '', msg: `Saved ${f.platform} results.`, err: false });
+          await refresh();
+          const box = $('adresults'); if (box) box.scrollIntoView({ block: 'start' });
+        } catch (e) {
+          f.msg = e.message || 'Could not save.'; f.err = true;
+          const m = $('admsg'); if (m) { m.textContent = f.msg; m.className = 'adform-msg err'; }
+        } finally { save.disabled = false; }
+      }
+      if (del) {
+        if (!confirm('Delete these ad results?')) return;
+        try { await api('DELETE', `/admin/ad-results/${encodeURIComponent(del.dataset.adDel)}`); await refresh(); }
+        catch (e) { alert(e.message || 'Could not delete.'); }
+      }
+    });
+    $('reset').addEventListener('click', async () => {
+      const name = state.brand === 'iventure' ? 'Iventure' : 'True Travel';
+      if (!confirm(`Start ${name} analytics fresh from now?\n\nEvery visit and click recorded so far for ${name} is moved to the archive and the dashboard counts from this moment. Ad results you entered are kept. Managers only.`)) return;
+      try { await api('POST', '/admin/analytics/reset', { brand: state.brand }); await refresh(); }
+      catch (e) { alert(e.message || 'Could not clear analytics.'); }
+    });
     let resizeTimer = null;
     window.addEventListener('resize', () => {
       clearTimeout(resizeTimer);
@@ -581,6 +750,8 @@
     $('gate').classList.add('hide');
     $('app').classList.remove('hide');
     setRange(30);
+    state.adForm.period_start = state.from;
+    state.adForm.period_end = state.to;
     bind();
     refresh();
   })();

@@ -432,7 +432,7 @@ const hasPriceOverride=b=>{
   return m.price_override_set===true ? text(value)!=='' : Number(value)>0
 }
 // Where the guest heard about the business, asked by staff on the booking form.
-const HEARD_ABOUT_LABELS={tiktok:'TikTok',instagram:'Instagram',facebook:'Facebook',google:'Google search',website:'Our website',word_of_mouth:'Friend / word of mouth',returning:'Returning guest',hotel:'Hotel / lodge / guesthouse',agent:'Tour agent / reseller',travel_site:'TripAdvisor / travel site',walk_in:'Walk-in / saw us in town',other:'Other'}
+const HEARD_ABOUT_LABELS={tiktok:'TikTok',instagram:'Instagram',facebook:'Facebook',google:'Google search',getyourguide:'GetYourGuide',website:'Our website',word_of_mouth:'Friend / word of mouth',returning:'Returning guest',hotel:'Hotel / lodge / guesthouse',agent:'Tour agent / reseller',travel_site:'TripAdvisor / travel site',walk_in:'Walk-in / saw us in town',other:'Other'}
 const heardAboutLabel=b=>HEARD_ABOUT_LABELS[meta(b).heard_about]||''
 const pickupModeLabel=mode=>mode==='self_drive' ? 'Self Drive' : mode==='transfer' ? 'Transfer' : ''
 const pickupLabel=b=>{ const m=meta(b); return [m.departure_label,m.pickup_time].filter(Boolean).join(' · ')||'TBC' }

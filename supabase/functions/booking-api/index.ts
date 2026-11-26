@@ -5545,7 +5545,15 @@ const summariseVisits=(rows:Json[])=>{
   }
 }
 
-const buildSiteAnalytics=async(brandCode:string,fromDate:string,toDate:string)=>{
+const buildSiteAnalytics=async(brandCode:string,requestedFrom:string,toDate:string)=>{
+  // Analytics starts again from the last "Start fresh" (setting analytics_since): nothing from before
+  // it is counted, website bookings included, so old traffic is never credited to new campaigns.
+  const sinceMap=normalizeJsonRecord(await getSettingValue<Json>('analytics_since',{}).catch(()=>({})))
+  const sinceMs=Date.parse(normalizeText(sinceMap[brandCode]))
+  const requestedFromMs=Date.parse(requestedFrom)
+  const fromDate=Number.isFinite(sinceMs)&&sinceMs>requestedFromMs
+    ? new Date(Math.min(sinceMs,Date.parse(toDate)||sinceMs)).toISOString()
+    : requestedFrom
   const fromMs=new Date(fromDate).getTime()
   const toMs=new Date(toDate).getTime()
   const windowMs=Math.max(86400000,toMs-fromMs)
@@ -5562,7 +5570,8 @@ const buildSiteAnalytics=async(brandCode:string,fromDate:string,toDate:string)=>
 
   // Oldest first: the per-session passes below take a session's last row as its exit page and
   // read its paths in order as the journey. It also keeps paging stable while new visits arrive.
-  const [rows,prevRows,events,bookings]=await Promise.all([
+  const fromDay=fromDate.slice(0,10), toDay=toDate.slice(0,10)
+  const [rows,prevRows,events,bookings,adResults]=await Promise.all([
     selectAllRows<Json>(()=>adminClient.from('site_visits').select('*')
       .eq('brand_code',brandCode).gte('created_at',fromDate).lte('created_at',toDate)
       .order('created_at',{ascending:true}).order('id',{ascending:true}),50000),
@@ -5575,7 +5584,10 @@ const buildSiteAnalytics=async(brandCode:string,fromDate:string,toDate:string)=>
     selectAllRows<Json>(()=>adminClient.from('bookings')
       .select('id,reference,total_amount,currency_code,status,created_at,metadata,brand_code')
       .eq('brand_code',brandCode).gte('created_at',fromDate).lte('created_at',toDate)
-      .order('created_at',{ascending:true}).order('id',{ascending:true}),5000)
+      .order('created_at',{ascending:true}).order('id',{ascending:true}),5000),
+    safeTableSelect<Json>(adminClient.from('marketing_ad_results').select('*')
+      .eq('brand_code',brandCode).lte('period_start',toDay).gte('period_end',fromDay)
+      .order('period_start',{ascending:false}).limit(500),[])
   ])
 
   const totals=summariseVisits(rows)
@@ -5709,10 +5721,14 @@ const buildSiteAnalytics=async(brandCode:string,fromDate:string,toDate:string)=>
   }
   const creditedSources=new Map<string,VisitSource>(webBookings.map((booking:Json)=>[String(booking.id),bookingSource(booking)]))
 
-  type SourceTally={ source:string, channel:string, channels:Map<string,number>, sessions:number, paid_sessions:number, visitors:Set<string>, contacts:number, whatsapp:number, bookings:number, revenue:number }
+  // A session is engaged when it saw a second page or held 10 seconds of visible attention.
+  const engagedSessions=new Set<string>()
+  for(const [sessionId,seq] of sessionPaths)if(seq.length>1)engagedSessions.add(sessionId)
+  for(const row of rows)if((Number(row.engaged_ms||0)||Number(row.duration_ms||0))>=10000&&normalizeText(row.session_id))engagedSessions.add(normalizeText(row.session_id))
+  type SourceTally={ source:string, channel:string, channels:Map<string,number>, sessions:number, paid_sessions:number, engaged:number, visitors:Set<string>, contacts:number, whatsapp:number, bookings:number, revenue:number }
   const bySource=new Map<string,SourceTally>()
   const tallyFor=(s:VisitSource)=>{
-    if(!bySource.has(s.source))bySource.set(s.source,{ source:s.source, channel:s.channel, channels:new Map<string,number>(), sessions:0, paid_sessions:0, visitors:new Set<string>(), contacts:0, whatsapp:0, bookings:0, revenue:0 })
+    if(!bySource.has(s.source))bySource.set(s.source,{ source:s.source, channel:s.channel, channels:new Map<string,number>(), sessions:0, paid_sessions:0, engaged:0, visitors:new Set<string>(), contacts:0, whatsapp:0, bookings:0, revenue:0 })
     return bySource.get(s.source)!
   }
   const byChannel=new Map<string,{ sessions:number, bookings:number, revenue:number }>()
@@ -5725,6 +5741,10 @@ const buildSiteAnalytics=async(brandCode:string,fromDate:string,toDate:string)=>
   }
   const SOCIAL_PLATFORMS=['TikTok','Instagram','Facebook']
   const socialByDay=new Map<string,Record<string,number>>()
+  // The platforms the marketing runs ads on. Any other platform with ad results entered is added below.
+  const AD_PLATFORMS=['TikTok','Facebook','Instagram','GetYourGuide','Google']
+  for(const entry of adResults){ const p=normalizeText(entry.platform); if(p&&!AD_PLATFORMS.includes(p))AD_PLATFORMS.push(p) }
+  const adsByDay=new Map<string,Record<string,number>>()
   const social={ sessions:0, contacts:0, whatsapp:0, bookings:0, revenue:0 }
   for(const [sessionId,row] of origins){
     const s=sourceOfVisit(row)
@@ -5732,6 +5752,7 @@ const buildSiteAnalytics=async(brandCode:string,fromDate:string,toDate:string)=>
     t.sessions+=1
     t.channels.set(s.channel,(t.channels.get(s.channel)||0)+1)
     if(s.paid)t.paid_sessions+=1
+    if(engagedSessions.has(sessionId))t.engaged+=1
     if(normalizeText(row.visitor_id))t.visitors.add(normalizeText(row.visitor_id))
     if(contactSessions.has(sessionId))t.contacts+=1
     if(whatsappSessions.has(sessionId))t.whatsapp+=1
@@ -5748,6 +5769,11 @@ const buildSiteAnalytics=async(brandCode:string,fromDate:string,toDate:string)=>
       const counts=socialByDay.get(day) || Object.fromEntries(SOCIAL_PLATFORMS.map(p=>[p,0]))
       counts[s.source]+=1
       socialByDay.set(day,counts)
+    }
+    if(day&&AD_PLATFORMS.includes(s.source)){
+      const counts=adsByDay.get(day) || Object.fromEntries(AD_PLATFORMS.map(p=>[p,0]))
+      counts[s.source]=(counts[s.source]||0)+1
+      adsByDay.set(day,counts)
     }
   }
   for(const booking of webBookings){
@@ -5786,6 +5812,68 @@ const buildSiteAnalytics=async(brandCode:string,fromDate:string,toDate:string)=>
     const entry=heard.get(key) || { count:0, revenue:0 }
     entry.count+=1; entry.revenue+=Number(booking.total_amount||0)
     heard.set(key,entry)
+  }
+
+  // ── Ad performance, one row per platform ─────────────────────────────────
+  // Three kinds of result per platform: what the visits did on the website (tracked here), bookings
+  // staff took from guests who said they came from it (Heard about us, or GetYourGuide as the agent),
+  // and what the platform reports itself (spend, impressions, clicks, bookings made on GetYourGuide),
+  // entered as ad results. Ad results are spread evenly over their period, so a monthly entry counts
+  // in proportion when the window covers part of the month.
+  const HEARD_PLATFORM:Record<string,string>={ tiktok:'TikTok', instagram:'Instagram', facebook:'Facebook', google:'Google', getyourguide:'GetYourGuide' }
+  const staffPlatform=(booking:Json)=>{
+    const agent=`${normalizeText(metaOf(booking).agent)} ${normalizeText(metaOf(booking).booked_by)}`
+    if(/get\s*your\s*guide|\bgyg\b/i.test(agent))return 'GetYourGuide'
+    return HEARD_PLATFORM[normalizeText(metaOf(booking).heard_about)] || ''
+  }
+  const staffByPlatform=new Map<string,{ bookings:number, revenue:number }>()
+  for(const booking of deskBookings){
+    const platform=staffPlatform(booking)
+    if(!platform)continue
+    const entry=staffByPlatform.get(platform) || { bookings:0, revenue:0 }
+    entry.bookings+=1; entry.revenue+=Number(booking.total_amount||0)
+    staffByPlatform.set(platform,entry)
+  }
+  const dayMs=(day:string)=>Date.parse(day+'T00:00:00Z')
+  const adShare=(entry:Json)=>{
+    const start=dayMs(String(entry.period_start)), end=dayMs(String(entry.period_end))
+    const days=Math.round((end-start)/86400000)+1
+    const overlap=Math.round((Math.min(end,dayMs(toDay))-Math.max(start,dayMs(fromDay)))/86400000)+1
+    return days>0 ? Math.max(0,Math.min(1,overlap/days)) : 0
+  }
+  const adRows=AD_PLATFORMS.map(platform=>{
+    const site=bySource.get(platform)
+    const staff=staffByPlatform.get(platform) || { bookings:0, revenue:0 }
+    const reported={ spend:0, impressions:0, clicks:0, bookings:0, revenue:0, entries:0 }
+    for(const entry of adResults){
+      if(normalizeText(entry.platform)!==platform)continue
+      const share=adShare(entry)
+      reported.spend+=Number(entry.spend||0)*share
+      reported.impressions+=Number(entry.impressions||0)*share
+      reported.clicks+=Number(entry.clicks||0)*share
+      reported.bookings+=Number(entry.platform_bookings||0)*share
+      reported.revenue+=Number(entry.platform_revenue||0)*share
+      reported.entries+=1
+    }
+    const onlineBookings=site?.bookings||0, onlineRevenue=site?.revenue||0
+    const platformBookings=Math.round(reported.bookings)
+    return {
+      platform,
+      spend:money2(reported.spend), impressions:Math.round(reported.impressions), clicks:Math.round(reported.clicks),
+      entries:reported.entries,
+      visits:site?.sessions||0, ad_visits:site?.paid_sessions||0, engaged_visits:site?.engaged||0,
+      visitors:site?.visitors.size||0, whatsapp:site?.whatsapp||0, contacts:site?.contacts||0,
+      online_bookings:onlineBookings, online_revenue:money2(onlineRevenue),
+      staff_bookings:staff.bookings, staff_revenue:money2(staff.revenue),
+      platform_bookings:platformBookings, platform_revenue:money2(reported.revenue),
+      bookings:onlineBookings+staff.bookings+platformBookings,
+      revenue:money2(onlineRevenue+staff.revenue+reported.revenue)
+    }
+  })
+  const adsDaily:Json[]=[]
+  for(let day=new Date(fromDay+'T00:00:00Z');day.getTime()<=toMs&&adsDaily.length<400;day=new Date(day.getTime()+86400000)){
+    const key=day.toISOString().slice(0,10)
+    adsDaily.push({ date:key, ...Object.fromEntries(AD_PLATFORMS.map(p=>[p,(adsByDay.get(key)||{})[p]||0])) })
   }
 
   const revenueBy=(key:'channel'|'source'|'campaign'|'country'|'device')=>{
@@ -5848,8 +5936,21 @@ const buildSiteAnalytics=async(brandCode:string,fromDate:string,toDate:string)=>
   const bucketRows=(obj:Record<string,number>)=>Object.entries(obj).map(([label,count])=>({ label, count }))
 
   return {
-    range:{ from:fromDate, to:toDate, brand_code:brandCode,
+    range:{ from:fromDate, to:toDate, brand_code:brandCode, requested_from:requestedFrom,
+      since:Number.isFinite(sinceMs) ? new Date(sinceMs).toISOString() : null,
       previous_from:prevFrom, previous_to:prevTo },
+    ads:{
+      platforms:AD_PLATFORMS,
+      rows:adRows,
+      daily:adsDaily,
+      // Visits Meta tagged with fbclid but whose app could not be told apart (Facebook or Instagram).
+      meta_unsplit_visits:bySource.get('Facebook or Instagram')?.sessions||0,
+      entries:adResults.map((entry:Json)=>({
+        id:entry.id, platform:entry.platform, campaign:entry.campaign, period_start:entry.period_start, period_end:entry.period_end,
+        spend:Number(entry.spend||0), impressions:Number(entry.impressions||0), clicks:Number(entry.clicks||0),
+        platform_bookings:Number(entry.platform_bookings||0), platform_revenue:Number(entry.platform_revenue||0), notes:entry.notes||''
+      }))
+    },
     totals:{
       ...totals,
       conversions:attributedBookings,
@@ -6135,6 +6236,49 @@ Deno.serve(async request=>{
         }).eq('id',subresource).select().single()
         if(error)throw error
         return json(200,{ success:true, health_event:data })
+      }
+
+      // Start fresh: moves the brand's (or both brands') visits and events into the archive tables and
+      // counts from now on. Managers and super admins only.
+      if(request.method==='POST'&&id==='analytics'&&subresource==='reset'){
+        requireSkybookPermission(adminProfile,'reports')
+        requireSuperAdmin(adminProfile)
+        const target=normalizeText(requestBody.brand)
+        const brand=['iventure','true-travel'].includes(target) ? target : null
+        const { data,error }=await adminClient.rpc('skybook_reset_site_analytics',{ p_brand:brand })
+        if(error)throw new Error(String(error.message||'Could not clear analytics.'))
+        return json(200,{ success:true, result:data })
+      }
+
+      if(request.method==='POST'&&id==='ad-results'&&!subresource){
+        requireSkybookPermission(adminProfile,'reports')
+        const body=requestBody as Json
+        const platform=clampAnalyticsText(body.platform,60)
+        const start=normalizeText(body.period_start).slice(0,10), end=normalizeText(body.period_end).slice(0,10)
+        const isDay=(v:string)=>/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v))
+        if(!platform)throw new Error('Choose the ad platform.')
+        if(!isDay(start)||!isDay(end)||end<start)throw new Error('Enter the period the results cover (from and to dates).')
+        const num=(v:unknown,max:number)=>{ const n=Number(v); return Number.isFinite(n) ? Math.max(0,Math.min(max,n)) : 0 }
+        const { data,error }=await adminClient.from('marketing_ad_results').insert({
+          brand_code:['iventure','true-travel'].includes(normalizeText(body.brand)) ? normalizeText(body.brand) : (brandCode||'iventure'),
+          platform, campaign:clampAnalyticsText(body.campaign,120),
+          period_start:start, period_end:end,
+          spend:Number(num(body.spend,1e9).toFixed(2)),
+          impressions:Math.round(num(body.impressions,2e9)), clicks:Math.round(num(body.clicks,2e9)),
+          platform_bookings:Math.round(num(body.platform_bookings,1e6)),
+          platform_revenue:Number(num(body.platform_revenue,1e9).toFixed(2)),
+          notes:clampAnalyticsText(body.notes,500),
+          created_by:safeUuid(user.id)
+        }).select().single()
+        if(error)throw new Error(String(error.message||'Could not save the ad results.'))
+        return json(201,{ ad_result:data })
+      }
+
+      if(request.method==='DELETE'&&id==='ad-results'&&subresource){
+        requireSkybookPermission(adminProfile,'reports')
+        const { error }=await adminClient.from('marketing_ad_results').delete().eq('id',subresource)
+        if(error)throw new Error(String(error.message||'Could not delete the ad results.'))
+        return json(200,{ success:true })
       }
 
       if(request.method==='GET'&&id==='analytics'){
