@@ -4232,6 +4232,9 @@ const createBooking=async(payload:Json,{isAdmin=false,userId='',brandCode='true-
       brand_code:String(brand.code || brandCode),
       source_page:normalizeText(payload.source_page) || normalizeText(requestMetadata.source_page),
       created_via:normalizeText(payload.created_via) || normalizeText(requestMetadata.created_via) || (isAdmin ? 'skybook_admin' : 'website'),
+      // Where the booking was made, set from the route that received it, never from the request, and
+      // kept on every later edit — so a website booking still reads as one after staff change it.
+      origin:isAdmin ? 'skybook' : 'website',
       customer_snapshot:customerSnapshot,
       price_override:priceOverrideCreate ?? 0,
       price_override_set:priceOverrideCreate!==null
@@ -4542,6 +4545,7 @@ const updateBooking=async(id:string,payload:Json,userId:string)=>{
       brand_code:nextBrandCode,
       source_page:normalizeText(payload.source_page) || normalizeText(requestMetadata.source_page) || normalizeText(existingMetadata.source_page),
       created_via:normalizeText(payload.created_via) || normalizeText(requestMetadata.created_via) || normalizeText(existingMetadata.created_via) || 'skybook_admin',
+      origin:normalizeText(existingMetadata.origin) || undefined,
       customer_snapshot:customerSnapshot,
       price_override:priceOverride ?? 0,
       price_override_set:priceOverride!==null,
@@ -5573,7 +5577,7 @@ const buildSiteAnalytics=async(brandCode:string,fromDate:string,toDate:string)=>
       .eq('brand_code',brandCode).gte('created_at',fromDate).lte('created_at',toDate)
       .order('created_at',{ascending:true}).order('id',{ascending:true}),50000),
     selectAllRows<Json>(()=>adminClient.from('bookings')
-      .select('id,reference,total_amount,currency_code,status,created_at,metadata,brand_code')
+      .select('id,reference,total_amount,currency_code,status,payment_status,source,preferred_date,confirmed_date,quantity,created_at,metadata,brand_code,customers(full_name,email,phone),services(name)')
       .eq('brand_code',brandCode).gte('created_at',fromDate).lte('created_at',toDate)
       .order('created_at',{ascending:true}).order('id',{ascending:true}),5000)
   ])
@@ -5661,9 +5665,26 @@ const buildSiteAnalytics=async(brandCode:string,fromDate:string,toDate:string)=>
   const bookingSessions=new Set<string>()
   const bookingVisitors=new Set<string>()
   const metaOf=(booking:Json)=>normalizeJsonRecord(booking.metadata)
-  const isLive=(booking:Json)=>!['cancelled','refunded'].includes(normalizeText(booking.status)) && !normalizeJsonRecord(metaOf(booking).trash).archived_at
-  // Website bookings carry the visitor's analytics ids; bookings taken by staff do not.
-  const webBookings=bookings.filter((booking:Json)=>isLive(booking) && Object.keys(normalizeJsonRecord(metaOf(booking).analytics)).length>0)
+  const isTrashed=(booking:Json)=>Boolean(normalizeJsonRecord(metaOf(booking).trash).archived_at)
+  const isLive=(booking:Json)=>!['cancelled','refunded'].includes(normalizeText(booking.status)) && !isTrashed(booking)
+  const hasAnalytics=(booking:Json)=>Object.keys(normalizeJsonRecord(metaOf(booking).analytics)).length>0
+  // A website booking is one the guest sent from a form on the site. New bookings say so in
+  // metadata.origin. Older ones are told apart by what only a site form leaves behind: the visitor's
+  // analytics ids, the page it was sent from, or no sign of having been keyed in by staff. The
+  // analytics ids alone are not enough — a browser that blocks the tracker still books.
+  const isWebsiteBooking=(booking:Json)=>{
+    const meta=metaOf(booking)
+    const origin=normalizeText(meta.origin)
+    if(origin)return origin==='website'
+    if(meta.cruise_liner)return false
+    if(hasAnalytics(booking)||normalizeText(meta.source_page))return true
+    return !meta.admin_created && normalizeText(meta.created_via)!=='skybook_admin' && normalizeText(booking.source)!=='admin'
+  }
+  // Every website booking in the window, cancelled ones included, so the list misses none.
+  const websiteBookings=bookings.filter((booking:Json)=>!isTrashed(booking) && isWebsiteBooking(booking))
+  const webBookings=websiteBookings.filter(isLive)
+  // Only bookings carrying the visitor's ids can be traced back to a visit and a traffic source.
+  const trackedBookings=webBookings.filter(hasAnalytics)
 
   // ── Where visitors came from, by platform ────────────────────────────────
   const sourceOfVisit=(row:Json)=>visitSource({ referrer_host:row.referrer_host, utm_source:row.utm_source, utm_medium:row.utm_medium, utm_campaign:row.utm_campaign, query:row.query_string, in_app:row.in_app },brandCode)
@@ -5687,7 +5708,7 @@ const buildSiteAnalytics=async(brandCode:string,fromDate:string,toDate:string)=>
 
   // A website booking is credited to the guest's last visit from a known source before they booked —
   // so a TikTok click followed by a direct return still counts for TikTok — else their first visit.
-  const bookingVisitorIds=[...new Set(webBookings.map((booking:Json)=>normalizeText(normalizeJsonRecord(metaOf(booking).analytics).visitor_id)).filter(Boolean))]
+  const bookingVisitorIds=[...new Set(websiteBookings.filter(hasAnalytics).map((booking:Json)=>normalizeText(normalizeJsonRecord(metaOf(booking).analytics).visitor_id)).filter(Boolean))]
   const visitorEntries=bookingVisitorIds.length
     ? await selectAllRows<Json>(()=>adminClient.from('site_visits')
         .select('visitor_id,created_at,referrer_host,utm_source,utm_medium,utm_campaign,query_string,in_app')
@@ -5707,7 +5728,7 @@ const buildSiteAnalytics=async(brandCode:string,fromDate:string,toDate:string)=>
     const touched=[normalizeJsonRecord(analytics.last_touch),normalizeJsonRecord(analytics.first_touch)].map(touchSource).find(s=>s.source!=='Direct')
     return touched || visits[0] || { source:'Direct', channel:'direct', paid:false, campaign:'', medium:'' }
   }
-  const creditedSources=new Map<string,VisitSource>(webBookings.map((booking:Json)=>[String(booking.id),bookingSource(booking)]))
+  const creditedSources=new Map<string,VisitSource>(websiteBookings.filter(hasAnalytics).map((booking:Json)=>[String(booking.id),bookingSource(booking)]))
 
   type SourceTally={ source:string, channel:string, channels:Map<string,number>, sessions:number, paid_sessions:number, visitors:Set<string>, contacts:number, whatsapp:number, bookings:number, revenue:number }
   const bySource=new Map<string,SourceTally>()
@@ -5750,7 +5771,7 @@ const buildSiteAnalytics=async(brandCode:string,fromDate:string,toDate:string)=>
       socialByDay.set(day,counts)
     }
   }
-  for(const booking of webBookings){
+  for(const booking of trackedBookings){
     const s=creditedSources.get(String(booking.id))!
     const amount=Number(booking.total_amount||0)
     const t=tallyFor(s); t.bookings+=1; t.revenue+=amount
@@ -5778,7 +5799,7 @@ const buildSiteAnalytics=async(brandCode:string,fromDate:string,toDate:string)=>
   })).sort((a,b)=>b.count-a.count||b.revenue-a.revenue)
 
   // Bookings taken by staff: where the guest said they heard about the business.
-  const deskBookings=bookings.filter((booking:Json)=>isLive(booking) && !Object.keys(normalizeJsonRecord(metaOf(booking).analytics)).length)
+  const deskBookings=bookings.filter((booking:Json)=>isLive(booking) && !isWebsiteBooking(booking))
   const heard=new Map<string,{ count:number, revenue:number }>()
   for(const booking of deskBookings){
     const key=normalizeText(metaOf(booking).heard_about)
@@ -5790,7 +5811,7 @@ const buildSiteAnalytics=async(brandCode:string,fromDate:string,toDate:string)=>
 
   const revenueBy=(key:'channel'|'source'|'campaign'|'country'|'device')=>{
     const map=new Map<string,{bookings:number,revenue:number}>()
-    for(const booking of webBookings){
+    for(const booking of trackedBookings){
       const analytics=normalizeJsonRecord(metaOf(booking).analytics)
       const credited=creditedSources.get(String(booking.id))!
       let label='Unknown'
@@ -5811,13 +5832,47 @@ const buildSiteAnalytics=async(brandCode:string,fromDate:string,toDate:string)=>
   }
   let attributedBookings=0
   let attributedRevenue=0
-  for(const booking of webBookings){
+  for(const booking of trackedBookings){
     const analytics=normalizeJsonRecord(metaOf(booking).analytics)
     const sessionId=normalizeText(analytics.session_id)
     const visitorId=normalizeText(analytics.visitor_id)
     if(sessionId){ bookingSessions.add(sessionId); attributedBookings+=1; attributedRevenue+=Number(booking.total_amount||0) }
     if(visitorId)bookingVisitors.add(visitorId)
   }
+
+  // Every booking that came through the website, newest first, for the Website bookings tab.
+  const websiteBookingList=[...websiteBookings]
+    .sort((a:Json,b:Json)=>String(b.created_at||'').localeCompare(String(a.created_at||'')))
+    .map((booking:Json)=>{
+      const meta=metaOf(booking)
+      const analytics=normalizeJsonRecord(meta.analytics)
+      const snapshot=normalizeJsonRecord(meta.customer_snapshot)
+      const customer=normalizeJsonRecord(booking.customers)
+      const credited=creditedSources.get(String(booking.id))
+      return {
+        id:String(booking.id||''),
+        reference:normalizeText(booking.reference),
+        created_at:String(booking.created_at||''),
+        status:normalizeText(booking.status),
+        payment_status:normalizeText(booking.payment_status),
+        guest:normalizeText(customer.full_name) || normalizeText(snapshot.full_name),
+        email:normalizeText(customer.email) || normalizeText(snapshot.email),
+        phone:normalizeText(customer.phone) || normalizeText(snapshot.phone),
+        tour:normalizeText(normalizeJsonRecord(booking.services).name) || normalizeText(meta.display_name),
+        tour_date:normalizeText(booking.confirmed_date) || normalizeText(booking.preferred_date),
+        guests:Number(booking.quantity||0),
+        total:Number(Number(booking.total_amount||0).toFixed(2)),
+        currency:normalizeText(booking.currency_code) || 'NAD',
+        form:normalizeText(meta.created_via)==='sal' ? 'website_chatbot' : (normalizeText(meta.source) || normalizeText(booking.source)),
+        page:normalizeText(meta.source_page),
+        tracked:Object.keys(analytics).length>0,
+        came_from:credited?.source || '',
+        channel:credited?.channel || '',
+        campaign:credited?.campaign || '',
+        device:normalizeText(analytics.device_type),
+        country:normalizeText(analytics.country)
+      }
+    })
 
   const pageViews=totals.page_views
   // Every day of the window, so a quiet day shows as zero instead of the line skipping over it.
@@ -5858,6 +5913,9 @@ const buildSiteAnalytics=async(brandCode:string,fromDate:string,toDate:string)=>
       revenue_per_session:totals.sessions ? Number((attributedRevenue/totals.sessions).toFixed(2)) : 0,
       total_bookings:bookings.filter(isLive).length,
       website_bookings:webBookings.length,
+      website_bookings_tracked:trackedBookings.length,
+      website_bookings_all:websiteBookings.length,
+      website_revenue:Number(webBookings.reduce((sum:number,booking:Json)=>sum+Number(booking.total_amount||0),0).toFixed(2)),
       currency:normalizeText((bookings[0] as Json)?.currency_code) || 'NAD'
     },
     previous_totals:prevTotals,
@@ -5868,6 +5926,7 @@ const buildSiteAnalytics=async(brandCode:string,fromDate:string,toDate:string)=>
       bounce_rate:Number((totals.bounce_rate-prevTotals.bounce_rate).toFixed(1)),
       avg_duration_seconds:pctChange(totals.avg_duration_seconds,prevTotals.avg_duration_seconds)
     },
+    website_booking_list:websiteBookingList,
     timeline,
     by_hour:byHour.map((count,hour)=>({ label:String(hour).padStart(2,'0')+':00', count })),
     by_local_hour:byLocalHour.map((count,hour)=>({ label:String(hour).padStart(2,'0')+':00', count })),

@@ -54,6 +54,23 @@ email) are counted per source, which matters because most guests book over Whats
 Website bookings are credited to the guest's last visit from a known source before booking (a TikTok
 click followed by a direct return still counts for TikTok), else their first visit.
 
+### Which bookings count as website bookings
+
+A website booking is one the guest sent from a form on the site — the public `POST /bookings` route.
+Since November 2026 that route stamps `metadata.origin = 'website'` (the console's route stamps
+`'skybook'`), set by the server and kept on every later edit. Older bookings are classified by what
+only a site form leaves on them: the visitor's analytics ids (`metadata.analytics`), the page it was
+sent from (`metadata.source_page`), or no `admin_created` / `created_via: skybook_admin` mark. Cruise
+liner transfers are never website bookings.
+
+The analytics ids alone are not enough: when an ad blocker or privacy setting stops the tracker, the
+booking still goes through without them. Those bookings are listed and counted, but marked **Not
+tracked** and left out of the source and revenue attribution, which needs a visit to credit.
+
+The **Website bookings** tab lists every one in the window (by the date it was made, cancelled ones
+included) with guest, tour, tour date, total, status, the form it came from and the traffic source,
+and downloads as its own CSV.
+
 Bookings taken by staff never touch the website: the booking form's **Heard about us** field
 (`metadata.heard_about`) records where the guest found the business, and the Social & promotions tab
 reports it alongside the website numbers.
@@ -78,8 +95,8 @@ Bounce = a session with under ten seconds of *visible* engagement. Elapsed time
 is a poor proxy, since a forgotten background tab would otherwise count as
 engaged.
 
-The dashboard is tabbed: Overview, Acquisition, Behaviour, Audience, Technology,
-Speed and Revenue. Every headline tile carries a change figure against the
+The dashboard is tabbed: Overview, Website bookings, Social & promotions, Acquisition,
+Behaviour, Audience, Technology, Speed and Revenue. Every headline tile carries a change figure against the
 immediately preceding period of the same length.
 
 Speed numbers are real-user measurements (TTFB, first contentful paint, load

@@ -185,7 +185,7 @@
       ['Median time', dur(t.median_duration_seconds), 'typical visit', ''],
       ['Total engaged', (t.total_engaged_minutes || 0) + 'm', 'attention across all visits', ''],
       ['New visitors', fmt(t.new_visitors), 'first ever visit', ''],
-      ['Online bookings', fmt(t.website_bookings ?? t.total_bookings), 'booked on the website', ''],
+      ['Online bookings', fmt(t.website_bookings ?? t.total_bookings), 'booked on the website', '<button type="button" class="tile-link" data-goto="bookings">See every booking →</button>'],
       ['Conversion rate', (t.conversion_rate || 0) + '%', 'sessions that booked', ''],
       ['Attributed revenue', money(t.attributed_revenue, cur), 'from tracked sessions', '']
     ];
@@ -323,6 +323,82 @@
       + linkBuilder();
   }
 
+  /* ---- Website bookings: every booking a guest sent from the site ---- */
+  const FORMS = {
+    iventure_inline_reservation: 'Tour page form', true_travel_inline_reservation: 'Tour page form',
+    true_travel_public_booking: 'Booking page', true_travel_shell_reservation: 'Quick reservation',
+    iventure_expedition_dossier: 'Expedition dossier', website_chatbot: 'Chat assistant', 'website-tour': 'Chat assistant'
+  };
+  const STATUS = { provisional: 'Awaiting approval', finalised: 'Confirmed', cancelled: 'Cancelled', refunded: 'Refunded' };
+  const statusLabel = v => STATUS[v] || (v ? v.charAt(0).toUpperCase() + v.slice(1).replace(/_/g, ' ') : '—');
+  const formLabel = v => FORMS[v] || 'Website';
+  const when = v => {
+    const d = new Date(v);
+    return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+  };
+  const day = v => {
+    if (!v) return '—';
+    const d = new Date(String(v).slice(0, 10) + 'T00:00:00Z');
+    return Number.isNaN(d.getTime()) ? v : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+  };
+  const cameFrom = r => r.tracked ? (r.came_from || 'Direct') + (r.campaign ? ` · ${campaignName(r.campaign)}` : '') : 'Not tracked';
+
+  function bookingsSection(d) {
+    const t = d.totals || {}, list = d.website_booking_list || [], cur = t.currency;
+    const count = st => list.filter(r => r.status === st).length;
+    const tile = (k, v, n) => `<div class="tile"><div class="k">${esc(k)}</div><div class="v${String(v).length > 12 ? ' long' : ''}">${esc(v)}</div><div class="n">${esc(n)}</div></div>`;
+    const tiles = '<div class="tiles" style="margin:0 0 16px">'
+      + tile('Website bookings', fmt(list.length), 'sent from the site in this period')
+      + tile('Confirmed', fmt(count('finalised')), 'accepted by the team')
+      + tile('Awaiting approval', fmt(count('provisional')), 'not yet accepted')
+      + tile('Cancelled', fmt(count('cancelled') + count('refunded')), 'declined, cancelled or refunded')
+      + tile('Value', money(t.website_revenue, cur), 'of the ones not cancelled')
+      + tile('Tied to a visit', `${fmt(list.filter(r => r.tracked).length)} of ${fmt(list.length)}`, 'traced to the page and source')
+      + '</div>';
+    const table = list.length
+      ? '<div class="scrollx"><table class="bk"><thead><tr><th>Booked</th><th>Reference</th><th>Guest</th><th>Tour</th><th>Tour date</th><th class="n">Guests</th><th class="n">Total</th><th>Status</th><th>Sent from</th><th>Came from</th></tr></thead><tbody>'
+        + list.map(r => `<tr>
+            <td class="nw">${esc(when(r.created_at))}</td>
+            <td class="nw"><b>${esc(r.reference || '—')}</b></td>
+            <td>${esc(r.guest || '—')}${r.email ? `<div class="sub">${esc(r.email)}</div>` : ''}${r.phone ? `<div class="sub">${esc(r.phone)}</div>` : ''}</td>
+            <td>${esc(r.tour || '—')}</td>
+            <td class="nw">${esc(day(r.tour_date))}</td>
+            <td class="n">${fmt(r.guests)}</td>
+            <td class="n nw">${esc(money(r.total, r.currency || cur))}</td>
+            <td class="nw"><span class="st st-${esc(r.status || 'none')}">${esc(statusLabel(r.status))}</span></td>
+            <td>${esc(formLabel(r.form))}${r.page ? `<div class="sub">${esc(r.page)}</div>` : ''}</td>
+            <td>${esc(cameFrom(r))}${r.tracked && (r.device || r.country) ? `<div class="sub">${esc([r.device, r.country].filter(Boolean).join(' · '))}</div>` : ''}</td>
+          </tr>`).join('')
+        + '</tbody></table></div>'
+      : '<p class="empty">No bookings were sent from the website in this period.</p>';
+    return tiles
+      + `<section class="panel"><div class="panel-h"><div><h2>Every website booking</h2>
+          <p class="desc">Every booking a guest sent from a form on the site, newest first, including ones later cancelled. “Not tracked” means the guest’s browser blocked the visit tracker (an ad blocker or privacy setting), so the booking is real but its traffic source is unknown. Bookings staff keyed in from WhatsApp, phone or email are not listed.</p></div>
+          <button class="btn" type="button" data-bookings-csv${list.length ? '' : ' disabled'}>Download list (CSV)</button></div>
+        ${table}</section>`;
+  }
+
+  function bookingsCsv() {
+    const d = state.data;
+    if (!d) return;
+    const rows = [['booked_at', 'reference', 'guest', 'email', 'phone', 'tour', 'tour_date', 'guests', 'total', 'currency', 'status', 'payment', 'sent_from', 'page', 'tracked', 'came_from', 'channel', 'campaign', 'device', 'country']];
+    (d.website_booking_list || []).forEach(r => rows.push([r.created_at, r.reference, r.guest, r.email, r.phone, r.tour, r.tour_date, r.guests, r.total, r.currency,
+      statusLabel(r.status), r.payment_status, formLabel(r.form), r.page, r.tracked ? 'yes' : 'no', r.tracked ? (r.came_from || 'Direct') : '', CHAN[r.channel] || r.channel, r.campaign, r.device, r.country]));
+    download(rows, `website-bookings-${state.brand}-${state.from}-to-${state.to}.csv`);
+  }
+
+  function download(rows, name) {
+    // A cell starting = or @ (or + / - before a letter) would run as a formula in Excel; prefix it so
+    // guest-typed names stay text. Phone numbers such as +264… are left alone.
+    const cell = v => { let x = String(v ?? ''); if (/^[=@]|^[+\-][^\d\s]/.test(x)) x = "'" + x; return `"${x.replace(/"/g, '""')}"`; };
+    const body = rows.map(r => r.map(cell).join(',')).join('\r\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(['﻿' + body], { type: 'text/csv' }));
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+
   function sections(d) {
     const cur = (d.totals || {}).currency;
     const P = (t, desc, rows, head, lab) => panel(t, desc, rows, head, lab);
@@ -341,6 +417,8 @@
     };
 
     if (state.tab === 'social') return { grid: '', wide: socialSection(d) };
+
+    if (state.tab === 'bookings') return { grid: '', wide: bookingsSection(d) };
 
     if (state.tab === 'acquisition') return {
       grid: [
@@ -487,6 +565,8 @@
     ((d.social || {}).daily || []).forEach(p => (d.social.platforms || []).forEach(name => rows.push([`daily_${name.toLowerCase()}_visits`, p.date, p[name] || 0, ''])));
     (d.page_table || []).forEach(r => rows.push(['page_detail', r.label, r.count,
       `entries=${r.entries};exits=${r.exits};exit_rate=${r.exit_rate}%;avg_s=${r.avg_seconds};avg_scroll=${r.avg_scroll}%`]));
+    (d.website_booking_list || []).forEach(r => rows.push(['website_booking', r.reference, r.total,
+      `booked_at=${r.created_at};guest=${r.guest};tour=${r.tour};tour_date=${r.tour_date};guests=${r.guests};status=${r.status};sent_from=${formLabel(r.form)};came_from=${r.tracked ? (r.came_from || 'Direct') : 'not tracked'}`]));
     Object.entries(d.totals || {}).forEach(([k, v]) => rows.push(['total', k, v, '']));
     Object.entries(d.speed || {}).forEach(([k, v]) => rows.push(['speed_ms', k, v, '']));
     (d.timeline || []).forEach(p => {
@@ -516,6 +596,14 @@
     }
   }
 
+  function showTab(tab, toContent) {
+    document.querySelectorAll('#tabs button').forEach(o => o.setAttribute('aria-selected', String(o.dataset.tab === tab)));
+    state.tab = tab;
+    if (state.data) render(state.data);
+    if (toContent) $('tabs').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    else window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
   function bind() {
     document.querySelectorAll('[data-brand]').forEach(b => b.addEventListener('click', () => {
       document.querySelectorAll('[data-brand]').forEach(o => o.setAttribute('aria-pressed', String(o === b)));
@@ -534,12 +622,12 @@
       document.querySelectorAll('[data-days]').forEach(o => o.setAttribute('aria-pressed', 'false'));
       refresh();
     });
-    document.querySelectorAll('#tabs button').forEach(b => b.addEventListener('click', () => {
-      document.querySelectorAll('#tabs button').forEach(o => o.setAttribute('aria-selected', String(o === b)));
-      state.tab = b.dataset.tab;
-      if (state.data) render(state.data);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    }));
+    document.querySelectorAll('#tabs button').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab, false)));
+    // "See every booking" on the Online bookings tile.
+    $('tiles').addEventListener('click', ev => {
+      const go = ev.target && ev.target.closest && ev.target.closest('[data-goto]');
+      if (go) showTab(go.dataset.goto, true);
+    });
     $('csv').addEventListener('click', csv);
     // Promotion link builder (re-rendered with the tab, so listen on its container).
     const lbInput = ev => {
@@ -551,6 +639,9 @@
     };
     $('wide').addEventListener('input', lbInput);
     $('wide').addEventListener('change', lbInput);
+    $('wide').addEventListener('click', ev => {
+      if (ev.target && ev.target.closest && ev.target.closest('[data-bookings-csv]')) bookingsCsv();
+    });
     $('wide').addEventListener('click', async ev => {
       const btn = ev.target && ev.target.closest && ev.target.closest('[data-lb="copy"]');
       if (!btn) return;

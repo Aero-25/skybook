@@ -1410,7 +1410,8 @@ const saveBooking=async()=>{
       dietary_requirements:nodes.bookingDietary.value.trim(),skipper_name:personNames(nodes.bookingSkipperList).join(', '),pickup_mode:pickupMode(),
       infant_quantity:infants,price_override:override ?? 0,price_override_set:override!==null,
       guide_name:guides.names.join(', '),car_and_guides:guides.cars,car_and_guides_names:guides.notes,
-      ...(wasReservation ? {} : {admin_created:true,created_via:'skybook_admin'})
+      // Only a booking keyed in here is marked as staff-entered; editing a website booking keeps it one.
+      ...(existing ? {} : {admin_created:true,created_via:'skybook_admin'})
     },
     customer:{full_name:nodes.bookingCustomerName.value.trim(),email:nodes.bookingCustomerEmail.value.trim(),phone:nodes.bookingCustomerPhone.value.trim(),whatsapp:nodes.bookingCustomerPhone.value.trim()}
   }

@@ -133,6 +133,18 @@ details summary{cursor:pointer;font-size:12px;color:var(--text-secondary);paddin
 .rev .c{font-variant-numeric:tabular-nums;color:var(--text-secondary);font-size:13px}
 .rev .h{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--text-muted);font-weight:700}
 
+/* Website bookings */
+.tile-link{display:inline-block;margin-top:6px;padding:0;border:0;background:none;color:var(--accent);font:inherit;font-size:12px;font-weight:700;cursor:pointer}
+.tile-link:hover{text-decoration:underline}
+.panel-h{display:flex;justify-content:space-between;align-items:flex-start;gap:14px;flex-wrap:wrap}
+.panel-h > div{flex:1 1 320px}
+table.bk{min-width:1000px}
+table.bk td{vertical-align:top}
+table.bk .sub{font-size:12px;color:var(--text-muted);margin-top:2px;white-space:nowrap}
+table.bk .nw{white-space:nowrap}
+.st{display:inline-block;font-size:12px;font-weight:700;padding:2px 8px;border-radius:999px;background:var(--surface-2);color:var(--text-secondary)}
+.st-finalised{color:var(--good)} .st-provisional{color:var(--warn)} .st-cancelled,.st-refunded{color:#e34948}
+
 /* Social & promotions */
 .grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}
 .mini-h{display:flex;justify-content:space-between;align-items:baseline;gap:8px;font-size:13px;margin-bottom:6px}
@@ -187,6 +199,7 @@ details summary{cursor:pointer;font-size:12px;color:var(--text-secondary);paddin
 
     <nav class="tabs" id="tabs" role="tablist">
       <button role="tab" data-tab="overview" aria-selected="true">Overview</button>
+      <button role="tab" data-tab="bookings" aria-selected="false">Website bookings</button>
       <button role="tab" data-tab="social" aria-selected="false">Social &amp; promotions</button>
       <button role="tab" data-tab="acquisition" aria-selected="false">Acquisition</button>
       <button role="tab" data-tab="behaviour" aria-selected="false">Behaviour</button>
@@ -213,7 +226,7 @@ details summary{cursor:pointer;font-size:12px;color:var(--text-secondary);paddin
 
 <script src="assets/js/shared.js"></script>
 <script src="assets/js/booking-shared.js"></script>
-<script src="assets/js/site-analytics-page.js?v=20261029-allrows"></script>
+<script src="assets/js/site-analytics-page.js?v=20261127-webbookings"></script>
 <script src="assets/js/skybook-support.js?v=20261007-support" defer></script>
 </body>
 </html>
