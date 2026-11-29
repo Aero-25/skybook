@@ -53,11 +53,21 @@ async function broadcast(heading: string, content: string, launchUrl: string) {
   });
 }
 
+function timingSafeEqual(left: string, right: string): boolean {
+  if (left.length !== right.length) return false;
+  let mismatch = 0;
+  for (let index = 0; index < left.length; index += 1) {
+    mismatch |= left.charCodeAt(index) ^ right.charCodeAt(index);
+  }
+  return mismatch === 0;
+}
+
 Deno.serve(async (req) => {
   const url = new URL(req.url);
   const type = url.searchParams.get('type') || 'morning';
-  const key = url.searchParams.get('key') || req.headers.get('x-cron-key') || '';
-  if (CRON_SECRET && key !== CRON_SECRET) {
+  // Header only: query strings end up in proxy/function logs. Fail closed when the secret is unset.
+  const key = req.headers.get('x-cron-key') || '';
+  if (!CRON_SECRET || !timingSafeEqual(key, CRON_SECRET)) {
     return new Response('forbidden', { status: 403 });
   }
 

@@ -75,7 +75,10 @@ const CATEGORY_GROUPS=[
 
 const pageUrl=new URL(window.location.href)
 const requestedBrandCode=pageUrl.searchParams.get('brand')?.trim().toLowerCase()||''
-const storedBrandCode=(window.localStorage.getItem(DESIGNER_BRAND_STORAGE_KEY)||'').trim().toLowerCase()
+const storedBrandCode=(()=>{
+  try{ return (window.localStorage.getItem(DESIGNER_BRAND_STORAGE_KEY)||'').trim().toLowerCase() }
+  catch{ return '' }
+})()
 
 const isValidBrandCode=brandCode=>Boolean(brandCode)&&Object.prototype.hasOwnProperty.call(DESIGNER_BRANDS,brandCode)
 const getBrandConfig=brandCode=>DESIGNER_BRANDS[brandCode]||DESIGNER_BRANDS['true-travel']
@@ -798,7 +801,7 @@ const setActivePage=pageKey=>{
 const setActiveBrand=brandCode=>{
   if(!isValidBrandCode(brandCode))return
   activeBrandCode=brandCode
-  window.localStorage.setItem(DESIGNER_BRAND_STORAGE_KEY,brandCode)
+  try{ window.localStorage.setItem(DESIGNER_BRAND_STORAGE_KEY,brandCode) }catch{}
   closeStudioSidebar()
 
   const brand=getActiveBrand()
@@ -872,7 +875,12 @@ window.addEventListener('hashchange',()=>{
   updateActivePanel(route.panel,{updateHash:false})
 })
 
+const allowedMessageOrigins=new Set(Object.values(DESIGNER_BRANDS).map(brand=>{
+  try{ return new URL(String(brand?.siteBase||'')).origin }catch{ return '' }
+}).filter(Boolean))
+
 window.addEventListener('message',event=>{
+  if(!allowedMessageOrigins.has(event.origin))return
   const payload=event.data
   if(!payload||payload.type!=='true-travel-admin-status')return
   setStatus(payload.message,Boolean(payload.isError))

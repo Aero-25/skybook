@@ -387,11 +387,16 @@
     download(rows, `website-bookings-${state.brand}-${state.from}-to-${state.to}.csv`);
   }
 
+  // A cell starting = + - @ tab or CR could run as a formula in a spreadsheet; prefix it so
+  // guest-typed text stays text. Plain numbers and phone numbers such as +264 81… are left alone.
+  function csvCell(v) {
+    let x = String(v ?? '');
+    if (/^[=+\-@\t\r]/.test(x) && !/^[+\-]?[\d\s().]+$/.test(x)) x = "'" + x;
+    return `"${x.replace(/"/g, '""')}"`;
+  }
+
   function download(rows, name) {
-    // A cell starting = or @ (or + / - before a letter) would run as a formula in Excel; prefix it so
-    // guest-typed names stay text. Phone numbers such as +264… are left alone.
-    const cell = v => { let x = String(v ?? ''); if (/^[=@]|^[+\-][^\d\s]/.test(x)) x = "'" + x; return `"${x.replace(/"/g, '""')}"`; };
-    const body = rows.map(r => r.map(cell).join(',')).join('\r\n');
+    const body = rows.map(r => r.map(csvCell).join(',')).join('\r\n');
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob(['﻿' + body], { type: 'text/csv' }));
     a.download = name;
@@ -574,7 +579,7 @@
       rows.push(['daily_visitors', p.date, p.visitors, '']);
       rows.push(['daily_sessions', p.date, p.sessions, '']);
     });
-    const body = rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
+    const body = rows.map(r => r.map(csvCell).join(',')).join('\r\n');
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob([body], { type: 'text/csv' }));
     a.download = `skybook-analytics-${state.brand}-${state.from}-to-${state.to}.csv`;

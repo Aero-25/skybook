@@ -18,8 +18,6 @@ type JsonRecord=Record<string,unknown>
 type PaymentProviderPayload={
   provider:string
   booking_id:string
-  amount?:number
-  currency_code?:string
   success_url?:string
   cancel_url?:string
 }
@@ -31,6 +29,7 @@ type PaymentContext={
   payment:JsonRecord
   amount:number
   currencyCode:string
+  openStatus:string
 }
 
 interface PaymentProvider{
@@ -116,33 +115,46 @@ const loadContext=async(payload:PaymentProviderPayload):Promise<PaymentContext>=
 
   if(bookingError || !booking)throw new Error('Booking not found.')
 
-  const [{ data:customer },{ data:service },{ data:existingPayment }] = await Promise.all([
+  const [{ data:customer },{ data:service },{ data:existingPayment,error:existingPaymentError }] = await Promise.all([
     supabase.from('customers').select('id,full_name,email,phone').eq('id',booking.customer_id).maybeSingle(),
     supabase.from('services').select('id,name').eq('id',booking.service_id).maybeSingle(),
-    supabase.from('payments').select('*').eq('booking_id',booking.id).maybeSingle()
+    supabase.from('payments').select('*').eq('booking_id',booking.id).order('created_at',{ ascending:true }).limit(1).maybeSingle()
   ])
+  if(existingPaymentError)throw new Error('Payment record could not be loaded.')
 
-  const currencyCode=safeText(payload.currency_code || booking.currency_code || existingPayment?.currency_code || 'NAD').toUpperCase()
-  const amount=Math.max(
-    0,
-    asNumber(payload.amount,asNumber(existingPayment?.amount,asNumber(booking.amount_due_now,asNumber(booking.total_amount,0))))
-  )
+  const existingStatus=safeText(existingPayment?.status).toLowerCase()
+  if(['paid','fully_paid','refunded'].includes(existingStatus)){
+    throw new Error('This booking has already been settled or refunded and cannot be paid again.')
+  }
+
+  // Amount and currency are always derived server-side from the booking; client-supplied
+  // amount/currency_code are ignored. Total owed is the booking total; the amount charged now
+  // is what is still outstanding after money already received (capped at amount_due_now when set).
+  const currencyCode=safeText(booking.currency_code || existingPayment?.currency_code || 'NAD').toUpperCase()
+  const totalOwed=Math.max(0,asNumber(booking.total_amount,0))
+  const alreadyReceived=Math.max(0,asNumber(existingPayment?.amount_received,0))
+  const outstanding=Math.max(0,Math.round((totalOwed-alreadyReceived)*100)/100)
+  const dueNow=Math.max(0,asNumber(booking.amount_due_now,0))
+  const amount=dueNow>0 ? Math.min(dueNow,outstanding) : outstanding
+  if(amount<=0)throw new Error('Nothing is owed on this booking.')
   const provider=safeText(payload.provider || existingPayment?.provider || 'manual_eft')
+  // Keep a partial payment marked as partially paid; never reset it to pending.
+  const openStatus=existingStatus==='partially_paid' ? 'partially_paid' : 'pending'
 
   let payment=existingPayment
   if(payment){
     await updatePaymentRecord(String(payment.id),{
       provider,
-      amount,
+      amount:totalOwed,
       currency_code:currencyCode,
-      status:payment.status === 'paid' ? 'paid' : 'pending',
+      status:openStatus,
       updated_at:nowIso(),
       metadata:{
         ...(typeof payment.metadata === 'object' && payment.metadata ? payment.metadata : {}),
         source:'payment-initiate'
       }
     })
-    payment={ ...payment, provider, amount, currency_code:currencyCode }
+    payment={ ...payment, provider, amount:totalOwed, currency_code:currencyCode, status:openStatus }
   }else{
     const { data:inserted,error:insertError }=await supabase
       .from('payments')
@@ -151,7 +163,7 @@ const loadContext=async(payload:PaymentProviderPayload):Promise<PaymentContext>=
         provider,
         status:'pending',
         currency_code:currencyCode,
-        amount,
+        amount:totalOwed,
         amount_received:0,
         metadata:{ source:'payment-initiate' }
       })
@@ -167,7 +179,8 @@ const loadContext=async(payload:PaymentProviderPayload):Promise<PaymentContext>=
     service:service ?? null,
     payment,
     amount,
-    currencyCode
+    currencyCode,
+    openStatus
   }
 }
 
@@ -175,7 +188,7 @@ class ManualEftProvider implements PaymentProvider{
   async initiatePayment(payload:PaymentProviderPayload,context:PaymentContext){
     await updatePaymentRecord(String(context.payment.id),{
       provider:payload.provider,
-      status:'pending',
+      status:context.openStatus,
       external_checkout_url:null,
       metadata:{
         ...(typeof context.payment.metadata === 'object' && context.payment.metadata ? context.payment.metadata : {}),
@@ -251,7 +264,7 @@ class StripeWalletProvider implements PaymentProvider{
 
     await updatePaymentRecord(String(context.payment.id),{
       provider:payload.provider,
-      status:'pending',
+      status:context.openStatus,
       external_checkout_url:safeText(result.url),
       provider_reference:safeText(result.id),
       metadata:{
@@ -350,13 +363,15 @@ class DpoProvider implements PaymentProvider{
     const hostedUrl=`https://secure.3gdirectpay.com/pay.asp?ID=${encodeURIComponent(transToken)}`
     await updatePaymentRecord(String(context.payment.id),{
       provider:'dpo',
-      status:'pending',
+      status:context.openStatus,
       external_checkout_url:hostedUrl,
       provider_reference:transRef || transToken,
       metadata:{
         ...(typeof context.payment.metadata === 'object' && context.payment.metadata ? context.payment.metadata : {}),
         dpo_trans_token:transToken,
         dpo_trans_ref:transRef,
+        dpo_amount:Number(context.amount.toFixed(2)),
+        dpo_currency:context.currencyCode,
         provider_engine:'dpo'
       }
     })

@@ -287,6 +287,30 @@ const hasSkybookPermission=(profile:Json,key:string)=>Boolean(resolveProfilePerm
 const requireSkybookPermission=(profile:Json,key:string)=>{
   if(!hasSkybookPermission(profile,key))throw new Error(`You do not have access to ${key.replace(/_/g,' ')}.`)
 }
+// Rules for changing SkyBook users from the console: only a super admin may create or change a super
+// admin, nobody may change their own role or switch themselves off, and the last active super admin
+// can never be demoted or switched off — so the workspace can't be locked out from inside.
+const guardAdminUserChange=async(actor:Json,actorId:string,payload:Json)=>{
+  const actorIsSuper=normalizeText(actor.role)==='super_admin'
+  const targetId=normalizeText(payload.id)
+  const nextRole=normalizeText(payload.role).toLowerCase() || 'booking_agent'
+  if(nextRole==='super_admin' && !actorIsSuper)throw new Error('Only a super admin can give super admin access.')
+  if(!targetId)return
+  const { data:target,error }=await adminClient.from('app_users').select('id,role,is_active').eq('id',targetId).maybeSingle()
+  if(error)throw new Error('Unable to load that user.')
+  if(!target)return
+  const wasSuper=normalizeText(target.role)==='super_admin'
+  if(wasSuper && !actorIsSuper)throw new Error('Only a super admin can change a super admin.')
+  const switchingOff=Object.prototype.hasOwnProperty.call(payload,'is_active') && payload.is_active===false && target.is_active!==false
+  if(targetId===actorId){
+    if(nextRole!==normalizeText(target.role))throw new Error('You cannot change your own role. Ask another admin.')
+    if(switchingOff)throw new Error('You cannot switch off your own account.')
+  }
+  if(wasSuper && target.is_active!==false && (nextRole!=='super_admin' || switchingOff)){
+    const { count }=await adminClient.from('app_users').select('id',{count:'exact',head:true}).eq('role','super_admin').eq('is_active',true)
+    if(Number(count||0)<=1)throw new Error('This is the last active super admin. Make someone else super admin first.')
+  }
+}
 const requireSuperAdmin=(profile:Json)=>{
   const role=normalizeText(profile.role)
   if(role!=='super_admin'&&role!=='manager'){
@@ -309,7 +333,15 @@ const getBearerToken=(request:Request)=>{
   return normalizeText(match?.[1] ?? '')
 }
 
+// When no SkyBook user is active, the first allow-listed person to sign in becomes super admin. The
+// allow-list (SKYBOOK_BOOTSTRAP_ADMINS: comma-separated usernames or emails) stops anyone else with an
+// auth account from taking over an empty or locked-out workspace.
+const bootstrapAllowList=()=>normalizeText(Deno.env.get('SKYBOOK_BOOTSTRAP_ADMINS')).toLowerCase().split(',').map(item=>item.trim()).filter(Boolean)
 const bootstrapInitialSkybookAdmin=async(user:Json)=>{
+  const allowList=bootstrapAllowList()
+  const username=resolveAuthUsername(user)
+  const email=normalizeText(user.email).toLowerCase()
+  if(!allowList.length || !(allowList.includes(username) || (email && allowList.includes(email))))return null
   const seededAdmins=await safeTableSelect<Json>(
     adminClient
       .from('app_users')
@@ -445,7 +477,7 @@ const getAuthenticatedAdmin=async(request:Request)=>{
   if(userError||!user)throw new Error('Authenticated admin user is required.')
   const { data:existingProfile,error:profileError }=await adminClient
     .from('app_users')
-    .select('id,full_name,role,is_active,permissions')
+    .select('id,full_name,role,is_active,permissions,must_change_password')
     .eq('id',user.id)
     .maybeSingle()
   if(profileError)throw new Error('Unable to load SkyBook admin access.')
@@ -1251,11 +1283,12 @@ const createPortalAccessSession=async(bookingId:string,userId:string | null,requ
     metadata:{ created_from:'skybook-admin' }
   }).select().single()
   if(error)throw error
-  const origin=new URL(request.url)
+  // A relative portal path belongs on the SkyBook site, not on this function's Supabase host.
+  const siteOrigin=(normalizeText(Deno.env.get('SKYBOOK_PUBLIC_URL')) || 'https://skybook.space').replace(/\/+$/,'')
   const configuredPath=normalizeText((portalSettings as Json).portalBaseUrl) || '/portal.html'
   const portalBase=configuredPath.startsWith('http')
     ? configuredPath
-    : `${origin.protocol}//${origin.host}${configuredPath.startsWith('/') ? configuredPath : `/${configuredPath}`}`
+    : `${siteOrigin}${configuredPath.startsWith('/') ? configuredPath : `/${configuredPath}`}`
   const url=`${portalBase}${portalBase.includes('?') ? '&' : '?'}token=${encodeURIComponent(rawToken)}`
   return { success:true, portal_session:session, portal_url:url }
 }
@@ -1531,7 +1564,7 @@ const listSkybookAdminUsers=async()=>{
   })
 }
 
-const upsertSkybookAdminUser=async(payload:Json)=>{
+const upsertSkybookAdminUser=async(payload:Json,{actorId=''}:{actorId?:string}={})=>{
   const requestedRole=normalizeText(payload.role).toLowerCase() || 'booking_agent'
   if(!(requestedRole in SKYBOOK_ROLE_DEFAULTS))throw new Error('Invalid admin role.')
   const requestedId=normalizeText(payload.id)
@@ -1543,7 +1576,10 @@ const upsertSkybookAdminUser=async(payload:Json)=>{
   if(existingByUsername && requestedId && existingByUsername.id!==requestedId){
     throw new Error('That username is already in use.')
   }
-  let authUser=authUsers.find(user=>requestedId ? user.id===requestedId : resolveAuthUsername(user as unknown as Json)===requestedUsername)
+  // Adding a user whose username is taken must never quietly take over (and reset) that account.
+  if(!requestedId && existingByUsername)throw new Error('That username is already in use. Edit the existing user instead.')
+  let authUser=requestedId ? authUsers.find(user=>user.id===requestedId) : undefined
+  if(requestedId && !authUser)throw new Error('User not found.')
   if(!authUser && !requestedPassword)throw new Error('Password is required when creating a new admin user.')
   if(!authUser){
     const syntheticEmail=createInternalAdminEmail(requestedUsername)
@@ -1571,34 +1607,64 @@ const upsertSkybookAdminUser=async(payload:Json)=>{
     if(error)throw new Error(String(error.message || 'Unable to update admin credentials.'))
   }
   const fullName=normalizeText(payload.full_name) || normalizeText(authUser.user_metadata?.full_name) || requestedUsername
-  const isNewUser=!authUsers.find(user=>requestedId ? user.id===requestedId : resolveAuthUsername(user as unknown as Json)===requestedUsername) || !requestedId && !authUsers.find(user=>resolveAuthUsername(user as unknown as Json)===requestedUsername)
-  const row={
+  const isNewUser=!requestedId
+  const has=(key:string)=>Object.prototype.hasOwnProperty.call(payload,key)
+  // A password set by someone else (new user or an admin reset) is temporary: the user picks their
+  // own at next sign-in.
+  const passwordSetByOther=Boolean(requestedPassword) && authUser.id!==actorId
+  const row:Json={
     id:authUser.id,
     full_name:fullName,
     role:requestedRole,
-    is_active:payload.is_active!==false,
-    permissions:sanitizePermissionMap(payload.permissions),
-    ...(isNewUser ? {must_change_password:true} : {})
+    // Only fields that were sent are changed, so a partial edit never re-enables a user or clears
+    // their permission overrides.
+    ...(isNewUser || has('is_active') ? {is_active:payload.is_active!==false} : {}),
+    ...(isNewUser || has('permissions') ? {permissions:sanitizePermissionMap(payload.permissions)} : {}),
+    ...(isNewUser || passwordSetByOther ? {must_change_password:true} : {})
   }
   const { error }=await adminClient.from('app_users').upsert(row,{onConflict:'id'})
   if(error)throw new Error(String(error.message || 'Unable to save admin user.'))
   return { success:true, admin_user:row }
 }
 
+// Finds the auth user for what was typed in the sign-in box: an email address, or a username. An
+// exact metadata username wins over one derived from an email, so two accounts can never shadow
+// each other.
+const findAuthUserForLogin=(authUsers:any[],typed:string)=>{
+  const raw=normalizeText(typed).toLowerCase()
+  if(raw.includes('@')){
+    const byEmail=authUsers.find(user=>normalizeText(user.email).toLowerCase()===raw)
+    if(byEmail)return byEmail
+  }
+  const username=normalizeUsername(raw.includes('@') ? raw.split('@')[0] : raw)
+  if(!username)return null
+  return authUsers.find(user=>normalizeUsername(user.user_metadata?.username)===username)
+    || authUsers.find(user=>resolveAuthUsername(user as unknown as Json)===username)
+    || null
+}
 const loginAdminWithUsername=async(payload:Json)=>{
-  const username=normalizeUsername(payload.username)
+  const typed=normalizeText(payload.username)
   const password=normalizeText(payload.password)
-  if(!username || !password)throw new Error('Username and password are required.')
+  if(!typed || !password)throw new Error('Username and password are required.')
   const authUsers=await listAllAuthUsers()
-  const authUser=authUsers.find(user=>resolveAuthUsername(user as unknown as Json)===username)
+  const authUser=findAuthUserForLogin(authUsers,typed)
   if(!authUser?.email)throw new Error('Invalid username or password.')
   const authBrowser=createClient(supabaseUrl,supabaseAnonKey,{auth:{persistSession:false}})
   const { data,error }=await authBrowser.auth.signInWithPassword({
     email:normalizeText(authUser.email),
     password
   })
-  if(error || !data?.session)throw new Error('Invalid username or password.')
-  const { data:appUser }=await adminClient.from('app_users').select('must_change_password').eq('id',authUser.id).maybeSingle()
+  if(error || !data?.session){
+    const status=Number((error as {status?:number}|null)?.status || 0)
+    // Every staff sign-in comes from this function's address, so Supabase's attempt limit is shared:
+    // say so plainly instead of blaming the password.
+    if(status===429 || /rate limit|too many/i.test(String(error?.message||'')))throw new Error('Too many sign-in attempts. Please wait a few minutes and try again.')
+    if(status>=500)throw new Error('Sign-in is temporarily unavailable. Please try again shortly.')
+    if(/not confirmed/i.test(String(error?.message||'')))throw new Error('This account has not been confirmed. Ask a SkyBook admin to check it.')
+    throw new Error('Invalid username or password.')
+  }
+  const { data:appUser }=await adminClient.from('app_users').select('must_change_password,is_active').eq('id',authUser.id).maybeSingle()
+  if(!appUser?.is_active)throw new Error('This account is switched off or has no SkyBook access. Ask a SkyBook admin to turn it on.')
   return { session:data.session, user:data.user, must_change_password:Boolean(appUser?.must_change_password) }
 }
 
@@ -1772,6 +1838,18 @@ const validatePublicBookingPayload=(service:Json,payload:Json)=>{
     if(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))errors.push('Enter a valid email address.')
   }
   if(!isAdmin && Number(payload.quantity||0)<minimumPax)errors.push(`Quantity must be at least ${minimumPax}.`)
+  for(const key of ['quantity','adult_quantity','child_quantity','infant_quantity']){
+    const raw=payload[key]
+    if(raw===undefined||raw===null||raw==='')continue
+    const value=Number(raw)
+    if(!Number.isInteger(value)||value<0||value>500)errors.push('Guest numbers must be whole numbers from 0 to 500.')
+  }
+  if(!isAdmin && normalizeText(payload.preferred_date)){
+    const preferred=new Date(`${normalizeText(payload.preferred_date).slice(0,10)}T00:00:00Z`)
+    // One day of slack so a guest in a time zone ahead of UTC can still book "today".
+    if(Number.isNaN(preferred.getTime()))errors.push('Preferred date is not a valid date.')
+    else if(preferred.getTime()<Date.now()-2*86400000)errors.push('Preferred date cannot be in the past.')
+  }
   if(String(service.preferred_date_mode)==='required'&&!normalizeText(payload.preferred_date))errors.push('Preferred date is required for this service.')
   if(payload.accept_terms!==true && !isAdmin)errors.push('Terms acceptance is required.')
   if(errors.length)throw new Error(errors[0])
@@ -1830,7 +1908,9 @@ const upsertCustomer=async(customer:Json,context:{
 }={})=>{
   const rawEmail=normalizeText(customer.email).toLowerCase()
   const email=rawEmail||`noemail-${crypto.randomUUID()}@skybook.placeholder`
-  const { data:existing }=await adminClient.from('customers').select('*').ilike('email',rawEmail?email:'').maybeSingle()
+  // ilike matches case-insensitively; escape its wildcards so "a_b@x.com" can never match "axb@x.com".
+  const emailPattern=rawEmail ? email.replace(/[\\%_]/g,match=>`\\${match}`) : ''
+  const { data:existing }=await adminClient.from('customers').select('*').ilike('email',emailPattern).order('created_at',{ascending:true}).limit(1).maybeSingle()
   if(existing){
     const existingMetadata=normalizeJsonRecord(existing.metadata)
     const identityPayload=context.preserveExistingIdentity
@@ -3127,6 +3207,16 @@ const previewRateLimited=(ip:string)=>{
   return slot.count>30 // max 30 previews/min/IP
 }
 
+// Website booking submissions: each one sends guest and staff emails, WhatsApp and push alerts.
+const publicBookingHits=new Map<string,{count:number,reset:number}>()
+const publicBookingRateLimited=(ip:string)=>{
+  const now=Date.now()
+  const slot=publicBookingHits.get(ip)
+  if(!slot||now>slot.reset){publicBookingHits.set(ip,{count:1,reset:now+10*60_000});return false}
+  slot.count++
+  return slot.count>8 // max 8 bookings per 10 minutes per IP
+}
+
 const previewDiscountCode=async(code:string,brand:string)=>{
   const coupon=await safeMaybeSingle<Json>(
     adminClient.from('coupons').select('*').eq('code',normalizeText(code).toUpperCase()).eq('is_active',true).maybeSingle()
@@ -3742,7 +3832,7 @@ const resolveBookingByIdOrReference=async(value:string):Promise<Json>=>{
 const createRefund=async(bookingIdOrRef:string,payload:Json,userId:string)=>{
   const booking=await resolveBookingByIdOrReference(bookingIdOrRef)
   const bookingId=String(booking.id)
-  const payment=await safeMaybeSingle<Json>(adminClient.from('payments').select('*').eq('booking_id',bookingId).maybeSingle())
+  const payment=await safeMaybeSingle<Json>(adminClient.from('payments').select('*').eq('booking_id',bookingId).order('created_at',{ascending:true}).limit(1).maybeSingle())
   const amountPaid=Number(Math.max(0,Number(payment?.amount_received || payment?.amount || 0)))
   const requested=Math.max(0,Number(payload.amount || booking.total_amount || 0))
   if(amountPaid<=0)throw new Error('Nothing has been paid on this booking, so there is nothing to refund.')
@@ -3758,18 +3848,23 @@ const createRefund=async(bookingIdOrRef:string,payload:Json,userId:string)=>{
     metadata:{ actor_user_id:userId }
   }).select().single()
   if(error)throw error
-  await adminClient.from('bookings').update({
-    status:'refunded',
-    payment_status:'refunded',
-    updated_by:userId
-  }).eq('id',bookingId)
+  // Only a refund of everything paid makes the booking "refunded" (which drops it from revenue); a
+  // partial refund keeps the booking and the money that was kept.
+  const fullRefund=amount>=amountPaid
+  if(fullRefund){
+    await adminClient.from('bookings').update({
+      status:'refunded',
+      payment_status:'refunded',
+      updated_by:userId
+    }).eq('id',bookingId)
+  }
   if(payment?.id){
     await adminClient.from('payments').update({
-      status:'refunded',
+      status:fullRefund ? 'refunded' : 'partially_paid',
       amount_received:Number(Math.max(0,Number(payment.amount_received || 0)-amount).toFixed(2))
     }).eq('id',payment.id)
   }
-  await insertStatusHistory(bookingId,String(booking.status), 'refunded','Refund processed',`admin:${userId}`,userId)
+  if(fullRefund)await insertStatusHistory(bookingId,String(booking.status), 'refunded','Refund processed',`admin:${userId}`,userId)
   await syncInvoiceForBooking(bookingId)
   await syncLifecycleTasks(bookingId,userId)
   await syncReconciliationRecordForBooking(bookingId,userId)
@@ -4145,7 +4240,26 @@ const resolvePriceOverride=(payload:Json,requestMetadata:Json,existingMetadata:J
   return readPriceOverride(existingMetadata)
 }
 
+// Fields only staff may set. A website submission cannot choose its status, payment process, price,
+// tax, fee or reference, or set internal metadata flags — the booking arrives as a provisional
+// reservation priced from the catalogue.
+const PUBLIC_BLOCKED_BOOKING_FIELDS=['status','payment_status','price_override','price_override_set','taxRate','serviceFee','reference','split_payments','allow_overpayment','guide_name']
+const PUBLIC_BLOCKED_METADATA_KEYS=['price_override','price_override_set','split_payment','split_payments','trash','trashed','car_and_guides','origin','customer_snapshot','guide_name','skipper_name','payment_process','admin_note','admin_notes']
+const sanitizePublicBookingPayload=(payload:Json)=>{
+  const clean:Json={...payload}
+  for(const key of PUBLIC_BLOCKED_BOOKING_FIELDS)delete clean[key]
+  if(clean.metadata && typeof clean.metadata==='object' && !Array.isArray(clean.metadata)){
+    const metadata:Json={...(clean.metadata as Json)}
+    for(const key of PUBLIC_BLOCKED_METADATA_KEYS)delete metadata[key]
+    clean.metadata=metadata
+  }else{
+    delete clean.metadata
+  }
+  return clean
+}
+
 const createBooking=async(payload:Json,{isAdmin=false,userId='',brandCode='true-travel'}={})=>{
+  if(!isAdmin)payload=sanitizePublicBookingPayload(payload)
   const settings=await getSettingValue('config',{
     currency:'NAD',
     paymentMode:'deposit',
@@ -4154,7 +4268,8 @@ const createBooking=async(payload:Json,{isAdmin=false,userId='',brandCode='true-
     serviceFee:0
   })
   const brand=await getBrandByCode(brandCode)
-  const service=await getServiceBySlug(normalizeText(payload.service_slug),true,brandCode)
+  // Retired tours can still be booked by staff, never from the websites.
+  const service=await getServiceBySlug(normalizeText(payload.service_slug),isAdmin,brandCode)
   validatePublicBookingPayload(service,{...payload,admin_created:isAdmin})
   const basePricing=calculatePricing(service,payload,settings as Json)
   const promotionState=await applyPromotions(service as unknown as Json,payload,basePricing)
@@ -4171,7 +4286,9 @@ const createBooking=async(payload:Json,{isAdmin=false,userId='',brandCode='true-
     bookingSource,
     sourcePage:normalizeText(payload.source_page) || normalizeText(requestMetadata.source_page),
     createdVia:normalizeText(payload.created_via) || normalizeText(requestMetadata.created_via) || (isAdmin ? 'skybook_admin' : 'website'),
-    notes:normalizeText(((payload.customer as Json)||{}).notes) || normalizeText(payload.notes)
+    notes:normalizeText(((payload.customer as Json)||{}).notes) || normalizeText(payload.notes),
+    // A website form must not rename or re-number an existing customer just by knowing their email.
+    preserveExistingIdentity:!isAdmin
   })
   const requestedReference=normalizeBookingReference(payload.reference)
   const bookingPrefix=String(brand.booking_prefix || 'TT')
@@ -4729,7 +4846,7 @@ const duplicateBooking=async(bookingId:string,payload:Json,userId:string)=>{
   const booking=await safeMaybeSingle<Json>(
     adminClient
       .from('bookings')
-      .select('id,reference,brand_code,preferred_date,quantity,customer_notes,customer_id,service_id,services(slug),customers(full_name,email,phone)')
+      .select('id,reference,brand_code,preferred_date,quantity,adult_quantity,child_quantity,infant_quantity,metadata,customer_notes,customer_id,service_id,services(slug),customers(full_name,email,phone)')
       .eq('id',bookingId)
       .maybeSingle()
   )
@@ -4739,6 +4856,13 @@ const duplicateBooking=async(bookingId:string,payload:Json,userId:string)=>{
     service_slug:normalizeText(payload.service_slug) || normalizeText((booking.services as Json | null)?.slug),
     preferred_date:normalizeText(payload.preferred_date) || normalizeText(booking.preferred_date),
     quantity:Number(payload.quantity || booking.quantity || 1),
+    // Keep the adult/child split and any custom price, so the copy is priced like the original.
+    ...(payload.quantity ? {} : {
+      adult_quantity:Number(booking.adult_quantity||0),
+      child_quantity:Number(booking.child_quantity||0),
+      infant_quantity:Number(booking.infant_quantity||0),
+      ...(normalizeJsonRecord(booking.metadata).price_override_set===true ? {price_override:normalizeJsonRecord(booking.metadata).price_override,price_override_set:true} : {})
+    }),
     notes:normalizeText(payload.notes) || `Duplicated from ${normalizeText(booking.reference)}`,
     status:normalizeText(payload.status) || 'finalised',
     payment_status:normalizeText(payload.payment_status) || '',
@@ -5167,7 +5291,8 @@ const fetchAdminBootstrap=async(user:Json,profile:Json)=>{
     automation_rules:automationRules,
     portal_settings:portalSettings,
     queue_settings:queueSettings,
-    integration_settings:integrationSettings,
+    // May hold provider keys, so only for people with Settings access.
+    integration_settings:permissions.settings ? integrationSettings : {},
     reporting_settings:reportingSettings,
     schedules:canSeeEngine ? schedules : [],
     date_rules:canSeeEngine ? dateRules : [],
@@ -6101,6 +6226,8 @@ Deno.serve(async request=>{
     }
 
     if(request.method==='POST'&&resource==='bookings'&&!id){
+      const ip=normalizeText(request.headers.get('x-forwarded-for')).split(',')[0]||'unknown'
+      if(publicBookingRateLimited(ip))return json(429,{error:'Too many booking requests. Please wait a few minutes and try again.'})
       return json(201,{booking:await createBooking(requestBody,{brandCode})})
     }
 
@@ -6135,6 +6262,10 @@ Deno.serve(async request=>{
     if(resource==='admin'){
       const { user, profile }=await getAuthenticatedAdmin(request)
       const adminProfile=profile as unknown as Json
+      // A temporary password only lets the user choose a new one.
+      if(adminProfile.must_change_password===true && !(request.method==='POST'&&id==='change-password')){
+        return json(403,{error:'Please choose a new password before using SkyBook.',must_change_password:true})
+      }
 
       if(request.method==='GET'&&id==='bootstrap'){
         return json(200,await fetchAdminBootstrap(user as unknown as Json,profile as unknown as Json))
@@ -6557,12 +6688,16 @@ Deno.serve(async request=>{
 
       if(request.method==='POST'&&id==='users'){
         requireSuperAdmin(adminProfile)
-        return json(200,await upsertSkybookAdminUser(requestBody))
+        const { id:_ignored, ...createBody }=requestBody as Json
+        await guardAdminUserChange(adminProfile,user.id,createBody)
+        return json(200,await upsertSkybookAdminUser(createBody,{actorId:user.id}))
       }
 
       if(request.method==='PATCH'&&id==='users'&&subresource){
         requireSuperAdmin(adminProfile)
-        return json(200,await upsertSkybookAdminUser({...requestBody,id:subresource}))
+        const updateBody={...requestBody,id:subresource}
+        await guardAdminUserChange(adminProfile,user.id,updateBody)
+        return json(200,await upsertSkybookAdminUser(updateBody,{actorId:user.id}))
       }
 
       if(request.method==='POST'&&id==='service-images'){
@@ -6594,9 +6729,19 @@ Deno.serve(async request=>{
       if(request.method==='POST'&&id==='change-password'){
         const newPassword=normalizeText(requestBody.new_password)
         if(!newPassword || newPassword.length<8)throw new Error('New password must be at least 8 characters.')
+        // Outside the forced change after a temporary password, the current password is required, so
+        // a stolen session alone can't take the account over.
+        if(adminProfile.must_change_password!==true){
+          const currentPassword=normalizeText(requestBody.current_password)
+          if(!currentPassword)throw new Error('Enter your current password.')
+          const verifier=createClient(supabaseUrl,supabaseAnonKey,{auth:{persistSession:false}})
+          const { error:verifyError }=await verifier.auth.signInWithPassword({ email:normalizeText(user.email), password:currentPassword })
+          if(verifyError)throw new Error('Your current password is not correct.')
+        }
         const { error:pwError }=await adminClient.auth.admin.updateUserById(user.id,{password:newPassword})
         if(pwError)throw new Error(pwError.message||'Password update failed.')
-        await adminClient.from('app_users').update({must_change_password:false}).eq('id',user.id)
+        const { error:flagError }=await adminClient.from('app_users').update({must_change_password:false}).eq('id',user.id)
+        if(flagError)throw new Error('Password changed, but SkyBook could not save it. Please sign in again.')
         return json(200,{success:true})
       }
     }

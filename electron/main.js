@@ -2,6 +2,19 @@ const { app, BrowserWindow, shell, Menu } = require('electron')
 const path = require('path')
 
 const SKYBOOK_URL = 'https://skybook-8rd.pages.dev'
+const SKYBOOK_ORIGIN = new URL(SKYBOOK_URL).origin
+
+function parseUrl (url) {
+  try { return new URL(url) } catch { return null }
+}
+function isSkybookUrl (url) {
+  const parsed = parseUrl(url)
+  return Boolean(parsed && parsed.origin === SKYBOOK_ORIGIN)
+}
+function isHttpsUrl (url) {
+  const parsed = parseUrl(url)
+  return Boolean(parsed && parsed.protocol === 'https:')
+}
 
 function createWindow () {
   const win = new BrowserWindow({
@@ -21,10 +34,19 @@ function createWindow () {
 
   win.loadURL(SKYBOOK_URL)
 
-  // Open target="_blank" links in the system browser, not a new Electron window
+  // Print/PDF popups (about:blank) and same-origin windows stay in-app;
+  // external https links go to the system browser; anything else is denied.
   win.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url)
+    if (url === 'about:blank' || isSkybookUrl(url)) return { action: 'allow' }
+    if (isHttpsUrl(url)) shell.openExternal(url)
     return { action: 'deny' }
+  })
+
+  // Keep the main window on the SkyBook origin.
+  win.webContents.on('will-navigate', (event, url) => {
+    if (isSkybookUrl(url)) return
+    event.preventDefault()
+    if (isHttpsUrl(url)) shell.openExternal(url)
   })
 
   const isMac = process.platform === 'darwin'

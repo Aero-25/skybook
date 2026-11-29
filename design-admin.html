@@ -253,21 +253,22 @@
   <script>
     // Gate the Design Studio behind a SkyBook sign-in.
     (function(){
-      var revealed=false;
-      function reveal(){ if(revealed)return; revealed=true; document.documentElement.classList.remove('sb-gate'); }
+      var settled=false;
+      function reveal(){ if(settled)return; settled=true; document.documentElement.classList.remove('sb-gate'); }
+      function toLogin(){ if(settled)return; settled=true; window.location.replace('login.html?next=design-admin.html'); }
       function gate(){
         var api=window.TrueTravelBooking||window.skybookShared||window.bookingAdminShared;
-        if(!api||!api.createSupabaseClient){ reveal(); return; } // shared not ready — admin.js still gates writes
+        if(!api||!api.createSupabaseClient){ toLogin(); return; }
         Promise.resolve(api.createSupabaseClient())
           .then(function(c){ return c.auth.getSession(); })
           .then(function(res){
             if(res&&res.data&&res.data.session){ reveal(); }
-            else{ window.location.replace('login.html?next=design-admin.html'); }
+            else{ toLogin(); }
           })
-          .catch(function(){ reveal(); });
+          .catch(toLogin);
       }
       if(document.readyState==='loading'){ document.addEventListener('DOMContentLoaded',gate); } else { gate(); }
-      setTimeout(reveal,5000); // safety: never leave the page blank
+      setTimeout(toLogin,5000); // safety: never leave the page blank — send to sign-in instead of revealing
     })();
   </script>
 </body>

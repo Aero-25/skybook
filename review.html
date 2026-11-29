@@ -110,13 +110,14 @@
 ;(()=>{
   const API='https://asagrwkixsaltkkrqdsz.supabase.co/functions/v1/booking-api'
   const params=new URLSearchParams(window.location.search)
-  const brand=params.get('brand')||'true-travel'
 
   const BRANDS={
     'true-travel':{label:'True Travel',mark:'TT',color:'#0c4a6e',bg:'linear-gradient(135deg,#0c4a6e 0%,#075985 60%,#0c4a6e 100%)'},
     iventure:{label:'Iventure',mark:'IV',color:'#1e3a5f',bg:'linear-gradient(135deg,#1e3a5f 0%,#1d4ed8 60%,#1e3a5f 100%)'}
   }
-  const brandCfg=BRANDS[brand]||BRANDS['true-travel']
+  const requestedBrand=params.get('brand')||''
+  const brand=Object.prototype.hasOwnProperty.call(BRANDS,requestedBrand) ? requestedBrand : 'true-travel'
+  const brandCfg=BRANDS[brand]
   document.getElementById('reviewBrandName').textContent=brandCfg.label
   document.getElementById('reviewBrandMark').textContent=brandCfg.mark
   document.getElementById('reviewBrandMark').style.background=brandCfg.color
@@ -176,8 +177,8 @@
           booking_reference:document.getElementById('reviewBookingRef').value.trim()
         })
       })
-      const data=await res.json()
-      if(!res.ok)throw new Error(data.error||'Submission failed. Please try again.')
+      const data=await res.json().catch(()=>({}))
+      if(!res.ok)throw new Error(data?.error||'Submission failed. Please try again.')
       document.getElementById('reviewFormWrap').style.display='none'
       document.getElementById('reviewSuccessScreen').style.display='block'
     }catch(err){

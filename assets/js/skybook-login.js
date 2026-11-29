@@ -37,9 +37,11 @@ const getSafeNextUrl=()=>{
     const requested=new URLSearchParams(window.location.search).get('next')
     if(!requested)return fallback
     const decoded=decodeURIComponent(requested)
-    if(/^https?:\/\//i.test(decoded))return fallback
-    if(decoded.includes('//'))return fallback
-    return decoded || fallback
+    if(!decoded)return fallback
+    const url=new URL(decoded,window.location.href)
+    if(url.origin!==window.location.origin)return fallback
+    if(url.protocol!=='http:'&&url.protocol!=='https:')return fallback
+    return url.pathname+url.search+url.hash
   }catch{
     return fallback
   }

@@ -18,7 +18,6 @@ const asNumber=(value:unknown,fallback=0)=>{
   const numeric=Number(value)
   return Number.isFinite(numeric) ? numeric : fallback
 }
-const isTruthyEnv=(value:unknown)=>['1','true','yes','on'].includes(safeText(value).toLowerCase())
 const readXmlTag=(xml:string,tag:string)=>{
   const match=xml.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`,'i'))
   return safeText(match?.[1] ?? '')
@@ -119,7 +118,7 @@ const parsePayload=async(request:Request,url:URL)=>{
   return { payload:Object.fromEntries(new URLSearchParams(rawText).entries()), rawText }
 }
 
-const resolvePaymentId=(provider:string,payload:Record<string,unknown>,url:URL)=>{
+const resolvePaymentId=(payload:Record<string,unknown>,url:URL)=>{
   const nestedObject=((payload.data as Record<string,unknown> | undefined)?.object ?? {}) as Record<string,unknown>
   const nestedMetadata=(nestedObject.metadata ?? {}) as Record<string,unknown>
   const payloadMetadata=(payload.metadata ?? {}) as Record<string,unknown>
@@ -132,51 +131,109 @@ const resolvePaymentId=(provider:string,payload:Record<string,unknown>,url:URL)=
   )
 }
 
-const resolveWebhookProvider=(payload:Record<string,unknown>,url:URL)=>{
-  const explicit=normalizeProvider(url.searchParams.get('provider') || payload.provider)
-  if(explicit)return explicit
-  const nestedObject=((payload.data as Record<string,unknown> | undefined)?.object ?? {}) as Record<string,unknown>
+// Which verification path a payment row uses. Always derived from payments.provider in the
+// database, never from the request (?provider= or payload fields are attacker-controlled).
+const STRIPE_PROVIDERS=['stripe','apple_pay','google_pay']
+const resolveGateway=(dbProvider:string)=>{
+  if(STRIPE_PROVIDERS.includes(dbProvider))return 'stripe'
+  if(dbProvider==='dpo')return 'dpo'
+  return ''
+}
+
+const SETTLED_STATUSES=['paid','fully_paid']
+const LOCKED_STATUSES=['paid','fully_paid','partially_paid','refunded']
+
+const envSuffixForBrand=(brandCode:unknown)=>safeText(brandCode).toUpperCase().replace(/[^A-Z0-9]+/g,'_').replace(/^_+|_+$/g,'')
+// Same lookup order as payment-initiate so the webhook uses the company token that created the DPO token.
+const getBrandEnv=(baseKey:string,brandCode:unknown)=>{
+  const suffix=envSuffixForBrand(brandCode)
+  const baseWithoutPrefix=baseKey.replace(/^DPO_/,'')
+  const candidates=suffix ? [`${baseKey}_${suffix}`,`DPO_${suffix}_${baseWithoutPrefix}`,`${suffix}_${baseKey}`,baseKey] : [baseKey]
+  for(const key of candidates){
+    const value=safeText(Deno.env.get(key))
+    if(value)return value
+  }
+  return ''
+}
+const xmlEscape=(value:unknown)=>String(value ?? '')
+  .replace(/&/g,'&amp;')
+  .replace(/</g,'&lt;')
+  .replace(/>/g,'&gt;')
+  .replace(/"/g,'&quot;')
+  .replace(/'/g,'&apos;')
+
+type GatewayOutcome={
+  // null = event carries no status change (ignored after recording nothing)
+  status:'paid'|'failed'|'refunded'|'pending'|null
+  amount:number
+  currencyCode:string
+  reference:string
+  detail:string
+}
+
+const resolveStripeOutcome=(payload:Record<string,unknown>,payment:Record<string,unknown>):GatewayOutcome=>{
   const eventType=safeText(payload.type)
-  const objectType=safeText(nestedObject.object || payload.object)
-  if(eventType.startsWith('checkout.') || eventType.startsWith('payment_') || objectType.includes('checkout'))return 'stripe'
-  if(payload.Result || payload.TransToken || payload.TransRef || payload.TransactionToken || payload.TransactionRef)return 'dpo'
-  return 'custom'
+  const nestedObject=((payload.data as Record<string,unknown> | undefined)?.object ?? {}) as Record<string,unknown>
+  const reference=safeText(nestedObject.payment_intent || nestedObject.id || payload.id)
+  const currencyCode=safeText(nestedObject.currency || payment.currency_code).toUpperCase()
+  if(['checkout.session.completed','checkout.session.async_payment_succeeded'].includes(eventType)){
+    if(safeText(nestedObject.payment_status)!=='paid'){
+      return { status:'pending', amount:0, currencyCode, reference, detail:eventType }
+    }
+    return { status:'paid', amount:asNumber(nestedObject.amount_total,0)/100, currencyCode, reference, detail:eventType }
+  }
+  if(['checkout.session.async_payment_failed','payment_intent.payment_failed'].includes(eventType)){
+    return { status:'failed', amount:0, currencyCode, reference, detail:eventType }
+  }
+  if(eventType==='charge.refunded' && nestedObject.refunded===true){
+    return { status:'refunded', amount:asNumber(nestedObject.amount_refunded,0)/100, currencyCode, reference, detail:eventType }
+  }
+  return { status:null, amount:0, currencyCode, reference, detail:eventType }
 }
 
-const resolveNextStatus=(provider:string,payload:Record<string,unknown>)=>{
-  if(provider==='dpo'){
-    const result=safeText(payload.Result || payload.result || payload.status)
-    if(result==='000')return 'paid'
-    if(result)return 'failed'
-    return 'pending'
+// Never trust DPO redirect/callback query params: ask DPO directly (verifyToken) about the
+// TransToken we stored on the payment row when the token was created in payment-initiate.
+const resolveDpoOutcome=async(payment:Record<string,unknown>):Promise<GatewayOutcome>=>{
+  const metadata=(typeof payment.metadata === 'object' && payment.metadata ? payment.metadata : {}) as Record<string,unknown>
+  const transToken=safeText(metadata.dpo_trans_token)
+  const reference=safeText(metadata.dpo_trans_ref || transToken)
+  const currencyFallback=safeText(metadata.dpo_currency || payment.currency_code).toUpperCase()
+  if(!transToken){
+    return { status:null, amount:0, currencyCode:currencyFallback, reference, detail:'No stored DPO TransToken for this payment.' }
   }
-  const eventType=safeText(payload.type)
-  const nestedObject=((payload.data as Record<string,unknown> | undefined)?.object ?? {}) as Record<string,unknown>
-  const checkoutPaymentStatus=safeText(nestedObject.payment_status)
-  if(eventType==='checkout.session.completed' || checkoutPaymentStatus==='paid')return 'paid'
-  if(eventType.includes('payment_failed') || safeText(payload.status).toLowerCase()==='failed')return 'failed'
-  if(['paid','pending','failed','cancelled','refunded'].includes(safeText(payload.status).toLowerCase()))return safeText(payload.status).toLowerCase()
-  return 'pending'
-}
-
-const resolveAmount=(provider:string,payload:Record<string,unknown>,payment:Record<string,unknown>)=>{
-  if(provider==='dpo'){
-    return asNumber(payload.Amount || payload.amount,payment.amount ? asNumber(payment.amount) : 0)
+  const { data:booking }=await supabase.from('bookings').select('brand_code').eq('id',safeText(payment.booking_id)).maybeSingle()
+  const brandCode=safeText(booking?.brand_code) || 'true-travel'
+  const companyToken=getBrandEnv('DPO_COMPANY_TOKEN',brandCode)
+  if(!companyToken)throw new Error('DPO_COMPANY_TOKEN is missing; cannot verify DPO payment.')
+  const apiUrl=getBrandEnv('DPO_API_URL',brandCode) || 'https://secure.3gdirectpay.com/API/v6/'
+  const response=await fetch(apiUrl,{
+    method:'POST',
+    headers:{
+      Accept:'application/xml',
+      'content-type':'application/xml; charset=utf-8'
+    },
+    body:`<?xml version="1.0" encoding="utf-8"?>
+<API3G>
+  <CompanyToken>${xmlEscape(companyToken)}</CompanyToken>
+  <Request>verifyToken</Request>
+  <TransactionToken>${xmlEscape(transToken)}</TransactionToken>
+</API3G>`
+  })
+  const xmlResponse=await response.text()
+  if(!response.ok)throw new Error(`DPO verifyToken failed with status ${response.status}.`)
+  const result=readXmlTag(xmlResponse,'Result')
+  const explanation=readXmlTag(xmlResponse,'ResultExplanation')
+  const currencyCode=(readXmlTag(xmlResponse,'TransactionCurrency') || currencyFallback).toUpperCase()
+  if(result==='000'){
+    // Fall back to the amount the token was created for server-side (the token is bound to it).
+    const amount=asNumber(readXmlTag(xmlResponse,'TransactionAmount'),asNumber(metadata.dpo_amount,0))
+    return { status:'paid', amount, currencyCode, reference, detail:explanation || 'DPO verifyToken 000' }
   }
-  const nestedObject=((payload.data as Record<string,unknown> | undefined)?.object ?? {}) as Record<string,unknown>
-  const stripeAmount=asNumber(nestedObject.amount_total,0)
-  if(stripeAmount>0)return stripeAmount/100
-  const payloadAmount=asNumber(payload.amount,0)
-  if(payloadAmount>0 && payloadAmount > 999)return payloadAmount/100
-  return payloadAmount || asNumber(payment.amount_received,asNumber(payment.amount,0))
-}
-
-const resolveProviderReference=(provider:string,payload:Record<string,unknown>)=>{
-  if(provider==='dpo'){
-    return safeText(payload.TransRef || payload.TransactionRef || payload.TransToken || payload.TransactionToken || payload.id)
+  // 901 declined, 903 payment time limit passed, 904 cancelled. Anything else (e.g. 900 not yet paid) is left pending.
+  if(['901','903','904'].includes(result)){
+    return { status:'failed', amount:0, currencyCode, reference, detail:explanation || `DPO verifyToken ${result}` }
   }
-  const nestedObject=((payload.data as Record<string,unknown> | undefined)?.object ?? {}) as Record<string,unknown>
-  return safeText(payload.transaction_reference || payload.id || nestedObject.payment_intent || nestedObject.id)
+  return { status:null, amount:0, currencyCode, reference, detail:explanation || `DPO verifyToken ${result || 'no result'}` }
 }
 
 Deno.serve(async request=>{
@@ -186,29 +243,14 @@ Deno.serve(async request=>{
   try{
     const { payload, rawText }=await parsePayload(request,url)
     const parsedPayload=payload as Record<string,unknown>
-    const gatewayProvider=resolveWebhookProvider(parsedPayload,url)
-    if(request.method==='GET' && gatewayProvider!=='dpo'){
-      return json(405,{error:'Method not allowed.'})
-    }
-    if(gatewayProvider==='stripe'){
-      if(request.method!=='POST'){
-        return json(405,{error:'Method not allowed.'})
-      }
-      const stripeWebhookSecret=safeText(Deno.env.get('STRIPE_WEBHOOK_SECRET'))
-      if(stripeWebhookSecret){
-        await verifyStripeWebhookSignature(rawText,request.headers.get('stripe-signature') || '',stripeWebhookSecret)
-      }else if(isTruthyEnv(Deno.env.get('REQUIRE_STRIPE_WEBHOOK_SIGNATURE'))){
-        throw new Error('STRIPE_WEBHOOK_SECRET is required to verify Stripe webhooks.')
-      }
-    }
-    const paymentId=resolvePaymentId(gatewayProvider,parsedPayload,url)
+    const paymentId=resolvePaymentId(parsedPayload,url)
     if(!paymentId){
       await recordHealthEvent({
         event_type:'payment_callback',
         severity:'error',
         summary:'Payment webhook received without payment_id',
         detail:'The webhook payload did not include a resolvable payment_id.',
-        metadata:{ provider:gatewayProvider, payload:parsedPayload }
+        metadata:{ payload:parsedPayload }
       })
       return json(400,{error:'payment_id is required.'})
     }
@@ -220,38 +262,116 @@ Deno.serve(async request=>{
         severity:'critical',
         summary:'Payment webhook could not match payment record',
         detail:String(paymentError?.message || 'Payment not found.'),
-        metadata:{ provider:gatewayProvider, payment_id:paymentId, payload:parsedPayload }
+        metadata:{ payment_id:paymentId, payload:parsedPayload }
       })
       return json(404,{error:'Payment not found.'})
     }
 
-    const paymentProvider=safeText(payment.provider || gatewayProvider || 'custom')
-    const nextStatus=resolveNextStatus(gatewayProvider,parsedPayload)
-    const amount=resolveAmount(gatewayProvider,parsedPayload,payment)
-    const providerReference=resolveProviderReference(gatewayProvider,parsedPayload)
+    const paymentProvider=normalizeProvider(payment.provider)
+    const gateway=resolveGateway(paymentProvider)
+    if(!gateway){
+      // manual_eft / custom / paypal have no verifiable webhook; they are settled by staff in the admin.
+      return json(400,{error:'This payment provider does not accept webhooks.'})
+    }
+    if(request.method==='GET' && gateway!=='dpo'){
+      return json(405,{error:'Method not allowed.'})
+    }
+
+    let outcome:GatewayOutcome
+    if(gateway==='stripe'){
+      if(request.method!=='POST'){
+        return json(405,{error:'Method not allowed.'})
+      }
+      const stripeWebhookSecret=safeText(Deno.env.get('STRIPE_WEBHOOK_SECRET'))
+      if(!stripeWebhookSecret){
+        throw new Error('STRIPE_WEBHOOK_SECRET is required to verify Stripe webhooks.')
+      }
+      try{
+        await verifyStripeWebhookSignature(rawText,request.headers.get('stripe-signature') || '',stripeWebhookSecret)
+      }catch(error){
+        return json(400,{error:error instanceof Error ? error.message : 'Stripe webhook signature could not be verified.'})
+      }
+      // The payment_id must come from the signed body, not from an unsigned ?payment_id= override.
+      const nestedObject=((parsedPayload.data as Record<string,unknown> | undefined)?.object ?? {}) as Record<string,unknown>
+      const signedPaymentId=safeText(((nestedObject.metadata ?? {}) as Record<string,unknown>).payment_id)
+      if(signedPaymentId!==safeText(payment.id)){
+        return json(400,{error:'Signed Stripe event does not belong to this payment.'})
+      }
+      outcome=resolveStripeOutcome(parsedPayload,payment)
+    }else{
+      outcome=await resolveDpoOutcome(payment)
+    }
+
+    const currentStatus=safeText(payment.status).toLowerCase()
+    const paymentCurrency=safeText(payment.currency_code || 'NAD').toUpperCase()
+    if(!outcome.status || outcome.status==='pending'){
+      // Nothing to settle (unhandled event type, async payment still processing, DPO not yet paid).
+      return json(200,{ok:true,status:currentStatus,ignored:true})
+    }
+
+    // Idempotency: a replayed or duplicate event for the same provider reference and outcome is a no-op.
+    if(outcome.reference){
+      const { data:existingTransaction,error:existingError }=await supabase
+        .from('payment_transactions')
+        .select('id')
+        .eq('payment_id',payment.id)
+        .eq('provider',paymentProvider)
+        .eq('transaction_reference',outcome.reference)
+        .eq('status',outcome.status)
+        .limit(1)
+        .maybeSingle()
+      if(existingError)throw existingError
+      if(existingTransaction)return json(200,{ok:true,status:currentStatus,duplicate:true})
+    }
+
+    let nextStatus:string=currentStatus
+    let amountReceived=asNumber(payment.amount_received,0)
+    let transactionStatus:string=outcome.status
+    if(outcome.status==='paid'){
+      if(outcome.currencyCode!==paymentCurrency || outcome.amount<=0){
+        await recordHealthEvent({
+          event_type:'payment_callback',
+          severity:'critical',
+          summary:'Payment callback amount/currency did not match the payment record',
+          detail:`Received ${outcome.amount} ${outcome.currencyCode}; payment is in ${paymentCurrency}.`,
+          related_booking_id:safeText(payment.booking_id),
+          metadata:{ provider:paymentProvider, payment_id:paymentId, provider_reference:outcome.reference }
+        })
+        return json(400,{error:'Payment amount or currency mismatch.'})
+      }
+      amountReceived=Math.round((amountReceived+outcome.amount)*100)/100
+      if(currentStatus!=='refunded'){
+        nextStatus=amountReceived+0.005>=asNumber(payment.amount,0) ? 'paid' : 'partially_paid'
+      }
+      transactionStatus=nextStatus==='paid' ? 'paid' : 'partially_paid'
+    }else if(outcome.status==='failed'){
+      // A failed attempt never downgrades a payment that already has money on it.
+      if(!LOCKED_STATUSES.includes(currentStatus))nextStatus='failed'
+    }else if(outcome.status==='refunded'){
+      nextStatus='refunded'
+    }
 
     const transactionInsert=await supabase.from('payment_transactions').insert({
       payment_id:payment.id,
-      provider:gatewayProvider,
-      transaction_reference:providerReference,
+      provider:paymentProvider,
+      transaction_reference:outcome.reference || null,
       transaction_type:'webhook',
-      status:nextStatus,
-      amount,
-      currency_code:String(payment.currency_code || 'NAD'),
+      status:outcome.status==='paid' ? transactionStatus : outcome.status,
+      amount:outcome.amount,
+      currency_code:outcome.currencyCode || paymentCurrency,
       raw_payload:parsedPayload,
       reconciled_at:new Date().toISOString()
     })
     if(transactionInsert.error)throw transactionInsert.error
 
     const paymentUpdate=await supabase.from('payments').update({
-      provider:paymentProvider,
-      provider_reference:providerReference || payment.provider_reference || null,
+      provider_reference:outcome.reference || payment.provider_reference || null,
       status:nextStatus,
-      amount_received:nextStatus==='paid' ? amount || payment.amount : payment.amount_received,
-      paid_at:nextStatus==='paid' ? new Date().toISOString() : null,
+      amount_received:amountReceived,
+      paid_at:nextStatus==='paid' && !SETTLED_STATUSES.includes(currentStatus) ? new Date().toISOString() : payment.paid_at,
       metadata:{
         ...(typeof payment.metadata === 'object' && payment.metadata ? payment.metadata : {}),
-        webhook_provider:gatewayProvider
+        webhook_provider:gateway
       }
     }).eq('id',payment.id)
     if(paymentUpdate.error)throw paymentUpdate.error
@@ -260,14 +380,14 @@ Deno.serve(async request=>{
     // booking's status or payment_status — those are staff-controlled under the 4-status model
     // (provisional/finalised/cancelled/refunded) and are set from the admin, not by a webhook.
     // The payments/payment_transactions rows above already record the money moving.
-    if(nextStatus==='failed'){
+    if(outcome.status==='failed'){
       await recordHealthEvent({
         event_type:'payment_callback',
         severity:'warning',
         summary:'Payment callback reported a failed payment',
-        detail:safeText(parsedPayload.ResultExplanation || parsedPayload.message || 'Gateway returned a failed payment status.'),
+        detail:outcome.detail || 'Gateway returned a failed payment status.',
         related_booking_id:safeText(payment.booking_id),
-        metadata:{ provider:gatewayProvider, payment_id:paymentId, provider_reference:providerReference }
+        metadata:{ provider:paymentProvider, payment_id:paymentId, provider_reference:outcome.reference }
       })
     }
 

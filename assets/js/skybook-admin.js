@@ -149,7 +149,7 @@ const withButtonLoading=async(button,task,busyLabel='Working…')=>{
 }
 
 /* ── Session + API ───────────────────────────────────────────────────── */
-const isAuthError=error=>/authenticated admin user is required|jwt expired|invalid jwt|auth session missing|not authenticated|session is missing/i.test(String(error?.message||error||''))
+const isAuthError=error=>/authenticated admin user is required|jwt expired|invalid jwt|auth session missing|not authenticated|session is missing|refresh token/i.test(String(error?.message||error||''))
 const client=()=>shared.createSupabaseClient()
 const tokenFresh=session=>{
   if(!session?.access_token)return false
@@ -183,16 +183,26 @@ const freshSession=async({force=false}={})=>{
   return renewal
 }
 const api=async(path,options={})=>{
-  await freshSession()
-  if(!state.session?.access_token)throw new Error('Authenticated admin user is required.')
-  const send=()=>shared.apiRequest(path,{...options,headers:{...shared.getAuthHeaders(state.session?.access_token||''),...(options.headers||{})}})
-  try{ return await send() }
-  catch(error){
-    if(!isAuthError(error))throw error
-    const rejected=state.session?.access_token||''
-    await freshSession({force:true})
-    if(!state.session?.access_token||state.session.access_token===rejected)throw error
-    return send()
+  try{
+    await freshSession()
+    if(!state.session?.access_token)throw new Error('Authenticated admin user is required.')
+    const send=()=>shared.apiRequest(path,{...options,headers:{...shared.getAuthHeaders(state.session?.access_token||''),...(options.headers||{})}})
+    try{ return await send() }
+    catch(error){
+      if(!isAuthError(error))throw error
+      const rejected=state.session?.access_token||''
+      await freshSession({force:true})
+      if(!state.session?.access_token||state.session.access_token===rejected)throw error
+      return await send()
+    }
+  }catch(error){
+    // Signed in with a temporary password that was never replaced: sign out so the sign-in page can
+    // ask for a new one.
+    if(/choose a new password/i.test(String(error?.message||''))){
+      try{ await (await client()).auth.signOut() }catch(_){}
+      redirectToLogin()
+    }else if(isAuthError(error))redirectToLogin()
+    throw error
   }
 }
 const redirectToLogin=()=>{
@@ -451,6 +461,8 @@ const syncRoute=({tab='',bookingId='',reservationId=''}={})=>{
   window.history.replaceState({},'',url.toString())
 }
 const NAV_PARENT={'reservation-detail':'reservations','booking-detail':'bookings'}
+const NAV_ORDER=['calendar','dashboard','reservations','bookings','services','reports','users']
+const firstAllowedTab=()=>NAV_ORDER.find(tab=>can(TAB_PERMISSION[tab]))||'calendar'
 const switchTab=(tab,{scroll=true}={})=>{
   const target=TAB_PERMISSION[tab]!==undefined ? tab : 'calendar'
   if(!can(TAB_PERMISSION[target])){ toast('Your role does not allow that section.','error'); return }
@@ -839,7 +851,7 @@ const declineReservation=id=>{
     title:`Decline ${b.reference}`,description:'Tell the team why this website request is not going ahead. The guest is not emailed automatically.',submitLabel:'Decline reservation',danger:true,
     fields:[{name:'reason',label:'Reason',type:'textarea',required:true,value:'Reservation declined after review.'}],
     onSubmit:async values=>{
-      await api(`admin/bookings/${encodeURIComponent(id)}`,{method:'PATCH',body:{workflow_action:'cancel_booking',status:'cancelled',payment_status:'',reason:values.reason,notes:values.reason}})
+      await api(`admin/bookings/${encodeURIComponent(id)}`,{method:'PATCH',body:{workflow_action:'cancel_booking',status:'cancelled',payment_status:'',reason:values.reason}})
       await addNote(id,`Reservation declined: ${values.reason}`)
       await refresh()
       notify('Reservation declined.')
@@ -893,7 +905,7 @@ const cancelBooking=id=>{
     ],
     onSubmit:async values=>{
       const reason=`${CANCEL_REASONS.find(r=>r.value===values.reason_type)?.label||label(values.reason_type)}: ${values.comment}`
-      await api(`admin/bookings/${encodeURIComponent(id)}`,{method:'PATCH',body:{workflow_action:'cancel_booking',status:'cancelled',reason,notes:values.comment,metadata:{...meta(b),cancellation_reason:reason,no_show:values.reason_type==='no_show'}}})
+      await api(`admin/bookings/${encodeURIComponent(id)}`,{method:'PATCH',body:{workflow_action:'cancel_booking',status:'cancelled',reason,metadata:{...meta(b),cancellation_reason:reason,no_show:values.reason_type==='no_show'}}})
       await addNote(id,`Booking cancelled — ${reason}`)
       await refresh()
       notify('Booking cancelled.')
@@ -1959,7 +1971,7 @@ const renderReports=()=>{
   nodes.reportsTabs.querySelectorAll('[data-report-tab]').forEach(btn=>{ if(btn.dataset.reportTab===state.reportTab)btn.setAttribute('aria-current','page'); else btn.removeAttribute('aria-current') })
   document.querySelectorAll('[data-report-panel]').forEach(panel=>{ panel.hidden=panel.dataset.reportPanel!==state.reportTab })
   const brand=text(nodes.reportsBrand.value)
-  const scoped=rows=>rows.filter(b=>!isTrashed(b)&&(!brand||b.brand_code===brand))
+  const scoped=rows=>rows.filter(b=>!isTrashed(b)&&!isReservation(b)&&(!brand||b.brand_code===brand))
   const reportBookings=scoped(state.bookings).filter(b=>inRange(b,range))
   const prev=previousRange(range)
   const prevBookings=prev ? scoped(state.bookings).filter(b=>inRange(b,prev)) : null
@@ -1972,13 +1984,14 @@ const renderReports=()=>{
   const cancelled=reportBookings.filter(isCancelledFinancial)
   const paidOf=rows=>rows.filter(b=>isSettled(b)||lower(b.payment_status)==='partially_paid')
   const guestsOf=rows=>rows.reduce((t,b)=>t+paxOf(b),0)
+  const receivedSum=rows=>rows.reduce((t,b)=>t+receivedOf(b),0)
 
   // ── 1. Sales ──
   const gross=sum(finance,'total_amount')
   const prevGross=prevFinance ? sum(prevFinance,'total_amount') : null
   nodes.salesReportCards.innerHTML=[
     statTile({label:'Gross revenue',value:m(gross),current:gross,previous:prevGross,fmtDelta:m}),
-    statTile({label:'Paid revenue',value:m(sum(paidOf(finance),'total_amount')),current:sum(paidOf(finance),'total_amount'),previous:prevFinance ? sum(paidOf(prevFinance),'total_amount') : null,fmtDelta:m}),
+    statTile({label:'Paid revenue',value:m(receivedSum(finance)),current:receivedSum(finance),previous:prevFinance ? receivedSum(prevFinance) : null,fmtDelta:m}),
     statTile({label:'Active bookings',value:String(finance.length),current:finance.length,previous:prevFinance ? prevFinance.length : null}),
     statTile({label:'Guests',value:String(guestsOf(finance)),current:guestsOf(finance),previous:prevFinance ? guestsOf(prevFinance) : null}),
     statTile({label:'Avg. booking value',value:m(finance.length ? gross/finance.length : 0),current:finance.length ? gross/finance.length : 0,previous:prevFinance ? (prevFinance.length ? prevGross/prevFinance.length : 0) : null,fmtDelta:m}),
@@ -2440,7 +2453,7 @@ const renderAll=()=>{
 /* ── Events ──────────────────────────────────────────────────────────── */
 // One delegated click handler covers navigation, row links and action buttons everywhere.
 document.addEventListener('click',event=>{
-  const target=event.target.closest('button,a,tr')
+  const target=event.target.closest('button,a,tr,[data-open-booking]')
   if(!target)return
   const tabBtn=event.target.closest('[data-admin-tab]')
   if(tabBtn){ switchTab(tabBtn.dataset.adminTab); return }
@@ -2514,7 +2527,7 @@ document.addEventListener('keydown',event=>{
   else if(!nodes.cruiseModal.hidden)setModal(nodes.cruiseModal,false)
 })
 nodes.menuToggle.addEventListener('click',()=>{ const open=nodes.bar.classList.toggle('is-open'); nodes.menuToggle.setAttribute('aria-expanded',open ? 'true' : 'false') })
-nodes.brandHome.addEventListener('click',()=>switchTab('calendar'))
+nodes.brandHome.addEventListener('click',()=>switchTab(firstAllowedTab()))
 nodes.logout.addEventListener('click',()=>{ void signOut() })
 ;['input','change'].forEach(evt=>{
   nodes.bookingFilterSearch.addEventListener(evt,renderBookings)
@@ -2667,7 +2680,8 @@ const applyInitialRoute=()=>{
   if(route.bookingId&&bookingById(route.bookingId)){ openBooking(route.bookingId); return }
   if(route.reservationId&&bookingById(route.reservationId)){ openReservation(route.reservationId); return }
   if(route.serviceId){ const s=state.services.find(x=>x.id===route.serviceId); switchTab('services'); if(s)openServiceModal(s); return }
-  switchTab(route.tab||'calendar',{scroll:false})
+  const allowed=route.tab&&TAB_PERMISSION[route.tab]!==undefined&&can(TAB_PERMISSION[route.tab])
+  switchTab(allowed ? route.tab : firstAllowedTab(),{scroll:false})
 }
 ;(async()=>{
   try{
