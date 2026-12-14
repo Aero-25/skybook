@@ -1765,7 +1765,7 @@ const tripSlot=(b,role)=>{
   return ''
 }
 const SLOT_ORDER={am:0,pm:1}
-const slotLabel=slot=>slot==='am' ? 'AM' : slot==='pm' ? 'PM' : slot.startsWith('extra') ? 'Extra trip' : slot.startsWith('cars') ? CAR_AND_GUIDES : 'Own trip'
+const slotLabel=slot=>slot==='am' ? 'AM' : slot==='pm' ? 'PM' : slot.startsWith('extra') ? 'Extra trip' : slot.startsWith('cars') ? CAR_AND_GUIDES : 'Departure not set'
 // Trips in a list: a Car and Guides line counts each of its cars.
 const tripCount=trips=>trips.reduce((n,t)=>n+(t.units||1),0)
 const crewReport=bookings=>{
@@ -1785,9 +1785,22 @@ const crewReport=bookings=>{
   const spellings=new Map()
   entries.forEach(e=>{ const s=spellings.get(e.key)||new Map(); s.set(e.name,(s.get(e.name)||0)+e.count); spellings.set(e.key,s) })
   const nameOf=key=>[...(spellings.get(key)||[])].sort((a,b)=>b[1]-a[1])[0]?.[0]||key
-  // One trip per person, role, day and AM / PM. A name entered twice fills both; a booking whose trip
-  // cannot be told is a trip of its own. Car and Guides is one line per booking that counts every car
-  // (units), never shared with another booking.
+  // One trip per person, role, day and AM / PM. A name entered twice fills both. A booking whose trip
+  // cannot be told (no departure) joins that person's trip that day — the AM one if there is one — and
+  // when they have no other trip that day, all such bookings share one trip. Car and Guides is one line
+  // per booking that counts every car (units), never shared with another booking.
+  const placedSlots=new Map()
+  entries.forEach(e=>{
+    if(e.units)return
+    const k=`${e.role}|${e.key}|${dateKey(e.booking.preferred_date)}`
+    const set=placedSlots.get(k)||new Set()
+    if(e.count>1){ set.add('am'); set.add('pm') } else if(e.slot)set.add(e.slot)
+    placedSlots.set(k,set)
+  })
+  const unplacedSlot=e=>{
+    const set=placedSlots.get(`${e.role}|${e.key}|${dateKey(e.booking.preferred_date)}`)||new Set()
+    return set.has('am') ? 'am' : set.has('pm') ? 'pm' : 'tbc'
+  }
   const tripMap=new Map()
   entries.forEach(e=>{
     const day=dateKey(e.booking.preferred_date)
@@ -1795,7 +1808,7 @@ const crewReport=bookings=>{
       ? [`cars:${e.booking.id}`]
       : e.count>1
         ? ['am','pm',...Array.from({length:e.count-2},(_,i)=>`extra${i+1}:${e.booking.id}`)]
-        : [e.slot||`own:${e.booking.id}`]
+        : [e.slot||unplacedSlot(e)]
     slots.forEach(slot=>{
       const id=`${e.role}|${e.key}|${day}|${slot}`
       const trip=tripMap.get(id)||{id,role:e.role,key:e.key,day,slot,bookings:[],units:e.units ? e.count : 1}
@@ -1818,10 +1831,9 @@ const crewReport=bookings=>{
     return [...rows.values()].map(r=>({...r,bookings:r.bookings.size,days:r.days.size,tours:[...r.tours].sort((a,b)=>b[1]-a[1])})).sort((a,b)=>b.trips-a.trips||a.name.localeCompare(b.name))
   }
   const bookingsWith=role=>new Set(entries.filter(e=>e.role===role).map(e=>e.booking.id)).size
-  // A booking without a departure only matters when that person has another trip the same day: on
-  // its own it is one trip whether it was AM or PM.
-  const tripsThatDay=new Map()
-  trips.forEach(t=>{ const k=`${t.role}|${t.key}|${t.day}`; tripsThatDay.set(k,(tripsThatDay.get(k)||0)+1) })
+  // Bookings without a departure on a day that person also had an AM or PM trip: they were added to
+  // that trip, and are listed so the departure can be checked.
+  const hadPlacedTrip=e=>(placedSlots.get(`${e.role}|${e.key}|${dateKey(e.booking.preferred_date)}`)||new Set()).size>0
   return {
     entries,trips,nameOf,guides:people('guide'),skippers:people('skipper'),
     guideTrips:tripCount(trips.filter(t=>t.role==='guide')),skipperTrips:tripCount(trips.filter(t=>t.role==='skipper')),
@@ -1829,8 +1841,8 @@ const crewReport=bookings=>{
     sharedTrips:trips.filter(t=>t.bookings.length>1).length,
     combos:entries.filter(e=>e.count>1&&!e.units).length,
     // Bookings whose trip cannot be told (no departure) while the person had another trip that day:
-    // each is counted as a trip of its own and may really have shared one.
-    unplaced:[...new Set(entries.filter(e=>!e.units&&e.count===1&&!e.slot&&(tripsThatDay.get(`${e.role}|${e.key}|${dateKey(e.booking.preferred_date)}`)||0)>1).map(e=>e.booking))]
+    // they were added to that trip, which may not be the one they were on.
+    unplaced:[...new Set(entries.filter(e=>!e.units&&e.count===1&&!e.slot&&hadPlacedTrip(e)).map(e=>e.booking))]
   }
 }
 // Columns for a date range: days for up to a month, weeks up to four months, months beyond.
@@ -2121,7 +2133,7 @@ const renderCrewReport=({finance,prevFinance,range,allBookings})=>{
     </div>
     ${repCard('Guides',crewTable(crew.guides,'Guide'),{sub:'Select a name to see that person’s trips'})}
     ${repCard('Skippers',crewTable(crew.skippers,'Skipper'),{sub:'Select a name to see that person’s trips'})}
-    ${unplaced.length ? repCard('No departure time',bookingsTable(unplaced),{sub:'The guide or skipper had another trip that day, but these bookings have no AM or PM departure, so each is counted as a trip of its own. Set the departure on the booking so it joins the right trip.'}) : ''}
+    ${unplaced.length ? repCard('No departure time',bookingsTable(unplaced),{sub:'These bookings have no AM or PM departure, so they were added to the guide or skipper’s other trip that day (the AM one if there was one). Set the departure on the booking if it was a different trip.'}) : ''}
     ${missing.length ? repCard('No guide or skipper recorded',bookingsTable(missing),{sub:'Past bookings in this range with no names. Add them so the trip counts for the right person.'}) : ''}
     ${repCard('Booking log',`<details class="rep-log"><summary>Show all ${plural(logRows.length,'booking')}</summary><div class="table-wrap"><table><thead><tr><th>Date</th><th>Departure</th><th>Reference</th><th>Tour</th><th>Guest</th><th class="num">Pax</th><th>Guide(s)</th><th>Skipper(s)</th></tr></thead><tbody>${logRows.map(b=>`<tr><td>${esc(fmtDate(b.preferred_date))}</td><td>${esc(text(meta(b).departure_label)||'—')}</td><td>${rowLink(b)}</td><td>${esc(tourOf(b))}</td><td>${esc(b.customer_name||'Guest')}</td><td class="num">${paxOf(b)}</td><td>${esc(crewList(guideCrew(b))||'—')}</td><td>${esc(crewList(skipperNames(b))||'—')}</td></tr>`).join('')}</tbody></table></div></details>`,{sub:'Every booking in this range with a guide or skipper, by tour date. Choose a person above for their trips.'})}` : repCard('Guides & skippers',`<p class="viz-empty">${esc(empty)}</p>`)
 }
