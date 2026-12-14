@@ -185,7 +185,7 @@
       ['Median time', dur(t.median_duration_seconds), 'typical visit', ''],
       ['Total engaged', (t.total_engaged_minutes || 0) + 'm', 'attention across all visits', ''],
       ['New visitors', fmt(t.new_visitors), 'first ever visit', ''],
-      ['Online bookings', fmt(t.website_bookings ?? t.total_bookings), 'booked on the website', '<button type="button" class="tile-link" data-goto="bookings">See every booking →</button>'],
+      ['Online bookings', fmt(t.website_bookings ?? t.total_bookings), 'website & direct, incl. SkyBook', '<button type="button" class="tile-link" data-goto="bookings">See every booking →</button>'],
       ['Conversion rate', (t.conversion_rate || 0) + '%', 'sessions that booked', ''],
       ['Attributed revenue', money(t.attributed_revenue, cur), 'from tracked sessions', '']
     ];
@@ -323,11 +323,12 @@
       + linkBuilder();
   }
 
-  /* ---- Website bookings: every booking a guest sent from the site ---- */
+  /* ---- Online bookings: every website booking, plus direct ones keyed into SkyBook ---- */
   const FORMS = {
     iventure_inline_reservation: 'Tour page form', true_travel_inline_reservation: 'Tour page form',
     true_travel_public_booking: 'Booking page', true_travel_shell_reservation: 'Quick reservation',
-    iventure_expedition_dossier: 'Expedition dossier', website_chatbot: 'Chat assistant', 'website-tour': 'Chat assistant'
+    iventure_expedition_dossier: 'Expedition dossier', website_chatbot: 'Chat assistant', 'website-tour': 'Chat assistant',
+    skybook: 'Entered in SkyBook'
   };
   const STATUS = { provisional: 'Awaiting approval', finalised: 'Confirmed', cancelled: 'Cancelled', refunded: 'Refunded' };
   const statusLabel = v => STATUS[v] || (v ? v.charAt(0).toUpperCase() + v.slice(1).replace(/_/g, ' ') : '—');
@@ -348,7 +349,7 @@
     const count = st => list.filter(r => r.status === st).length;
     const tile = (k, v, n) => `<div class="tile"><div class="k">${esc(k)}</div><div class="v${String(v).length > 12 ? ' long' : ''}">${esc(v)}</div><div class="n">${esc(n)}</div></div>`;
     const tiles = '<div class="tiles" style="margin:0 0 16px">'
-      + tile('Website bookings', fmt(list.length), 'sent from the site in this period')
+      + tile('Online bookings', fmt(list.length), 'website and direct SkyBook bookings')
       + tile('Confirmed', fmt(count('finalised')), 'accepted by the team')
       + tile('Awaiting approval', fmt(count('provisional')), 'not yet accepted')
       + tile('Cancelled', fmt(count('cancelled') + count('refunded')), 'declined, cancelled or refunded')

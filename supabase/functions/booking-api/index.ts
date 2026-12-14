@@ -5668,17 +5668,31 @@ const buildSiteAnalytics=async(brandCode:string,fromDate:string,toDate:string)=>
   const isTrashed=(booking:Json)=>Boolean(normalizeJsonRecord(metaOf(booking).trash).archived_at)
   const isLive=(booking:Json)=>!['cancelled','refunded'].includes(normalizeText(booking.status)) && !isTrashed(booking)
   const hasAnalytics=(booking:Json)=>Object.keys(normalizeJsonRecord(metaOf(booking).analytics)).length>0
-  // A website booking is one the guest sent from a form on the site. New bookings say so in
-  // metadata.origin. Older ones are told apart by what only a site form leaves behind: the visitor's
-  // analytics ids, the page it was sent from, or no sign of having been keyed in by staff. The
-  // analytics ids alone are not enough — a browser that blocks the tracker still books.
+  // An online booking is a direct one: either the guest sent it from a form on the site, or staff
+  // keyed it into SkyBook with the source "Websites" and no agent or reseller. Cruise liner groups
+  // and agent bookings are never direct.
+  const isDirectSkybookBooking=(booking:Json)=>{
+    const meta=metaOf(booking)
+    if(meta.cruise_liner||normalizeText(meta.agent))return false
+    return (normalizeText(booking.source)||normalizeText(meta.source))==='website'
+  }
+  // New site-form bookings say so in metadata.origin. Older ones are told apart by what only a site
+  // form leaves behind: the visitor's analytics ids, the page it was sent from, or no sign of having
+  // been keyed in by staff. The analytics ids alone are not enough — a browser that blocks the
+  // tracker still books.
   const isWebsiteBooking=(booking:Json)=>{
     const meta=metaOf(booking)
     const origin=normalizeText(meta.origin)
-    if(origin)return origin==='website'
+    if(origin==='website')return true
+    if(origin)return isDirectSkybookBooking(booking)
     if(meta.cruise_liner)return false
     if(hasAnalytics(booking)||normalizeText(meta.source_page))return true
-    return !meta.admin_created && normalizeText(meta.created_via)!=='skybook_admin' && normalizeText(booking.source)!=='admin'
+    if(meta.admin_created || normalizeText(meta.created_via)==='skybook_admin' || normalizeText(booking.source)==='admin')return isDirectSkybookBooking(booking)
+    return true
+  }
+  const isSkybookBooking=(booking:Json)=>{
+    const meta=metaOf(booking)
+    return normalizeText(meta.origin)==='skybook' || Boolean(meta.admin_created) || normalizeText(meta.created_via)==='skybook_admin'
   }
   // Every website booking in the window, cancelled ones included, so the list misses none.
   const websiteBookings=bookings.filter((booking:Json)=>!isTrashed(booking) && isWebsiteBooking(booking))
@@ -5863,7 +5877,7 @@ const buildSiteAnalytics=async(brandCode:string,fromDate:string,toDate:string)=>
         guests:Number(booking.quantity||0),
         total:Number(Number(booking.total_amount||0).toFixed(2)),
         currency:normalizeText(booking.currency_code) || 'NAD',
-        form:normalizeText(meta.created_via)==='sal' ? 'website_chatbot' : (normalizeText(meta.source) || normalizeText(booking.source)),
+        form:isSkybookBooking(booking) ? 'skybook' : normalizeText(meta.created_via)==='sal' ? 'website_chatbot' : (normalizeText(meta.source) || normalizeText(booking.source)),
         page:normalizeText(meta.source_page),
         tracked:Object.keys(analytics).length>0,
         came_from:credited?.source || '',
