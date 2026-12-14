@@ -5668,38 +5668,30 @@ const buildSiteAnalytics=async(brandCode:string,fromDate:string,toDate:string)=>
   const isTrashed=(booking:Json)=>Boolean(normalizeJsonRecord(metaOf(booking).trash).archived_at)
   const isLive=(booking:Json)=>!['cancelled','refunded'].includes(normalizeText(booking.status)) && !isTrashed(booking)
   const hasAnalytics=(booking:Json)=>Object.keys(normalizeJsonRecord(metaOf(booking).analytics)).length>0
-  // An online booking is a direct one: either the guest sent it from a form on the site, or staff
-  // keyed it into SkyBook without an agent or reseller, whatever channel it came in on (website,
-  // WhatsApp, phone, SMS, email). Cruise liner groups and agent bookings are never direct.
-  const NOT_AN_AGENT=new Set(['','direct','none','no','n/a','na','-','—'])
-  const isDirectSkybookBooking=(booking:Json)=>{
+  // An online booking is one whose "Booked By" says Direct, wherever it was made (a site form or
+  // keyed into SkyBook). Nothing else counts, so the tile matches what staff mark as direct.
+  const isDirectBooking=(booking:Json)=>{
     const meta=metaOf(booking)
-    if(meta.cruise_liner)return false
-    return NOT_AN_AGENT.has(normalizeText(meta.agent).toLowerCase())
+    return normalizeText(meta.booked_by ?? booking.booked_by).toLowerCase()==='direct'
   }
-  // New site-form bookings say so in metadata.origin. Older ones are told apart by what only a site
-  // form leaves behind: the visitor's analytics ids, the page it was sent from, or no sign of having
-  // been keyed in by staff. The analytics ids alone are not enough — a browser that blocks the
-  // tracker still books.
-  const isWebsiteBooking=(booking:Json)=>{
+  // A site-form booking is one the guest sent from a form on the site. New ones say so in
+  // metadata.origin. Older ones are told apart by what only a site form leaves behind: the visitor's
+  // analytics ids, the page it was sent from, or no sign of having been keyed in by staff. These are
+  // the bookings that can be traced to a visit, so conversions and revenue are worked out from them.
+  const isSiteFormBooking=(booking:Json)=>{
     const meta=metaOf(booking)
     const origin=normalizeText(meta.origin)
-    if(origin==='website')return true
-    if(origin)return isDirectSkybookBooking(booking)
+    if(origin)return origin==='website'
     if(meta.cruise_liner)return false
     if(hasAnalytics(booking)||normalizeText(meta.source_page))return true
-    if(meta.admin_created || normalizeText(meta.created_via)==='skybook_admin' || normalizeText(booking.source)==='admin')return isDirectSkybookBooking(booking)
-    return true
+    return !meta.admin_created && normalizeText(meta.created_via)!=='skybook_admin' && normalizeText(booking.source)!=='admin'
   }
-  const isSkybookBooking=(booking:Json)=>{
-    const meta=metaOf(booking)
-    return normalizeText(meta.origin)==='skybook' || Boolean(meta.admin_created) || normalizeText(meta.created_via)==='skybook_admin'
-  }
-  // Every website booking in the window, cancelled ones included, so the list misses none.
-  const websiteBookings=bookings.filter((booking:Json)=>!isTrashed(booking) && isWebsiteBooking(booking))
+  const isSkybookBooking=(booking:Json)=>!isSiteFormBooking(booking)
+  // Every direct booking in the window, cancelled ones included, so the list misses none.
+  const websiteBookings=bookings.filter((booking:Json)=>!isTrashed(booking) && isDirectBooking(booking))
   const webBookings=websiteBookings.filter(isLive)
-  // Only bookings carrying the visitor's ids can be traced back to a visit and a traffic source.
-  const trackedBookings=webBookings.filter(hasAnalytics)
+  // Only site-form bookings carrying the visitor's ids can be traced back to a visit and a source.
+  const trackedBookings=bookings.filter((booking:Json)=>isLive(booking) && isSiteFormBooking(booking) && hasAnalytics(booking))
 
   // ── Where visitors came from, by platform ────────────────────────────────
   const sourceOfVisit=(row:Json)=>visitSource({ referrer_host:row.referrer_host, utm_source:row.utm_source, utm_medium:row.utm_medium, utm_campaign:row.utm_campaign, query:row.query_string, in_app:row.in_app },brandCode)
@@ -5723,7 +5715,7 @@ const buildSiteAnalytics=async(brandCode:string,fromDate:string,toDate:string)=>
 
   // A website booking is credited to the guest's last visit from a known source before they booked —
   // so a TikTok click followed by a direct return still counts for TikTok — else their first visit.
-  const bookingVisitorIds=[...new Set(websiteBookings.filter(hasAnalytics).map((booking:Json)=>normalizeText(normalizeJsonRecord(metaOf(booking).analytics).visitor_id)).filter(Boolean))]
+  const bookingVisitorIds=[...new Set(bookings.filter((booking:Json)=>!isTrashed(booking) && hasAnalytics(booking)).map((booking:Json)=>normalizeText(normalizeJsonRecord(metaOf(booking).analytics).visitor_id)).filter(Boolean))]
   const visitorEntries=bookingVisitorIds.length
     ? await selectAllRows<Json>(()=>adminClient.from('site_visits')
         .select('visitor_id,created_at,referrer_host,utm_source,utm_medium,utm_campaign,query_string,in_app')
@@ -5743,7 +5735,7 @@ const buildSiteAnalytics=async(brandCode:string,fromDate:string,toDate:string)=>
     const touched=[normalizeJsonRecord(analytics.last_touch),normalizeJsonRecord(analytics.first_touch)].map(touchSource).find(s=>s.source!=='Direct')
     return touched || visits[0] || { source:'Direct', channel:'direct', paid:false, campaign:'', medium:'' }
   }
-  const creditedSources=new Map<string,VisitSource>(websiteBookings.filter(hasAnalytics).map((booking:Json)=>[String(booking.id),bookingSource(booking)]))
+  const creditedSources=new Map<string,VisitSource>(bookings.filter((booking:Json)=>!isTrashed(booking) && hasAnalytics(booking)).map((booking:Json)=>[String(booking.id),bookingSource(booking)]))
 
   type SourceTally={ source:string, channel:string, channels:Map<string,number>, sessions:number, paid_sessions:number, visitors:Set<string>, contacts:number, whatsapp:number, bookings:number, revenue:number }
   const bySource=new Map<string,SourceTally>()
