@@ -171,7 +171,7 @@
       <div class="adm-head">
         <div>
           <h1>Website reservations</h1>
-          <p id="reservationsSummary">Requests from True Travel and Iventure land here for approval.</p>
+          <p id="reservationsSummary">Website requests land here for approval.</p>
         </div>
       </div>
       <section class="adm-card">
@@ -239,14 +239,13 @@
       <div class="adm-head">
         <div>
           <h1>Tours</h1>
-          <p id="servicesSummary">The shared tour catalogue for True Travel and Iventure.</p>
+          <p id="servicesSummary">The Iventure tour catalogue.</p>
         </div>
         <div class="adm-head-actions">
           <select class="adm-input" id="serviceFilterBrand" aria-label="Visibility filter">
             <option value="">All tours</option>
-            <option value="true-travel">True Travel only</option>
-            <option value="iventure">Iventure only</option>
-            <option value="shared">Shared across both</option>
+            <option value="iventure">On Iventure</option>
+            <option value="not-iventure">Not on Iventure</option>
           </select>
           <button class="adm-btn" id="openServiceModalButton" type="button">Add tour</button>
         </div>
@@ -402,7 +401,7 @@
     </section>
   </main>
 
-  <footer class="adm-foot" id="adminFoot" hidden>SkyBook · True Travel &amp; Iventure · <a href="https://www.truetravelnam.net" target="_blank" rel="noreferrer">True Travel site</a> · <a href="https://iventuretours.net" target="_blank" rel="noreferrer">Iventure site</a></footer>
+  <footer class="adm-foot" id="adminFoot" hidden>SkyBook · Iventure · <a href="https://iventuretours.net" target="_blank" rel="noreferrer">Iventure site</a></footer>
 
   <div class="toast-stack" id="toastStack" aria-live="polite"></div>
 
@@ -721,8 +720,7 @@
           <input id="adminServiceLandscapeImages" type="hidden">
         </div>
         <div class="booking-field-full">
-          <span>Brand Visibility</span>
-          <label class="inline-check"><input id="adminServiceBrandTrueTravel" type="checkbox" checked><span>Show this tour on True Travel.</span></label>
+          <span>Website</span>
           <label class="inline-check"><input id="adminServiceBrandIventure" type="checkbox" checked><span>Show this tour on Iventure.</span></label>
         </div>
         <label class="booking-field-full inline-check"><input id="adminServiceActive" type="checkbox" checked><span>Tour is active and visible to booking and admin workflows.</span></label>
@@ -754,7 +752,7 @@
   </div>
 
   <script src="assets/js/shared.js?v=20261007-card"></script>
-  <script src="assets/js/booking-shared.js?v=20261007-card"></script>
+  <script src="assets/js/booking-shared.js?v=20261214-iventure-only"></script>
   <script>
     window.SkyBookAdminScriptLoadError=()=>{
       const status=document.getElementById('adminLoadingStatus')
@@ -763,7 +761,7 @@
       status.classList.add('is-error')
     }
   </script>
-  <script src="assets/js/skybook-admin.js?v=20261214-launches" onerror="window.SkyBookAdminScriptLoadError&&window.SkyBookAdminScriptLoadError()"></script>
+  <script src="assets/js/skybook-admin.js?v=20261214-tt-merge" onerror="window.SkyBookAdminScriptLoadError&&window.SkyBookAdminScriptLoadError()"></script>
   <script src="assets/js/skybook-support.js?v=20261007-support" defer></script>
 </body>
 </html>

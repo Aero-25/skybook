@@ -45,9 +45,9 @@
 <div class="review-page">
   <div class="review-card">
     <div class="review-brand">
-      <div class="review-brand-mark" id="reviewBrandMark">TT</div>
+      <div class="review-brand-mark" id="reviewBrandMark">IV</div>
       <div>
-        <div class="review-brand-name" id="reviewBrandName">True Travel</div>
+        <div class="review-brand-name" id="reviewBrandName">Iventure</div>
         <div class="review-brand-sub">Guest Experience Review</div>
       </div>
     </div>
@@ -110,13 +110,12 @@
 ;(()=>{
   const API='https://asagrwkixsaltkkrqdsz.supabase.co/functions/v1/booking-api'
   const params=new URLSearchParams(window.location.search)
-  const brand=params.get('brand')||'true-travel'
-
   const BRANDS={
-    'true-travel':{label:'True Travel',mark:'TT',color:'#0c4a6e',bg:'linear-gradient(135deg,#0c4a6e 0%,#075985 60%,#0c4a6e 100%)'},
     iventure:{label:'Iventure',mark:'IV',color:'#1e3a5f',bg:'linear-gradient(135deg,#1e3a5f 0%,#1d4ed8 60%,#1e3a5f 100%)'}
   }
-  const brandCfg=BRANDS[brand]||BRANDS['true-travel']
+  // True Travel has merged into Iventure, so an older True Travel review link opens as Iventure.
+  const brand=BRANDS[params.get('brand')] ? params.get('brand') : 'iventure'
+  const brandCfg=BRANDS[brand]
   document.getElementById('reviewBrandName').textContent=brandCfg.label
   document.getElementById('reviewBrandMark').textContent=brandCfg.mark
   document.getElementById('reviewBrandMark').style.background=brandCfg.color

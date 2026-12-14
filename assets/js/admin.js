@@ -12,28 +12,6 @@ const GALLERY_PATH_PREFIX='gallery'
 const GALLERY_BUCKET='True Travel'
 
 const DESIGNER_BRANDS=DESIGNER_CONFIG.brands||{
-  'true-travel':{
-    label:'True Travel',
-    vibe:'Ocean-led public site',
-    siteBase:'https://true-travel-site.pages.dev',
-    homePath:'index.html',
-    toursPath:'tours.html',
-    toursLabel:'Tours',
-    galleryPath:'gallery.html',
-    galleryBucket:GALLERY_BUCKET,
-    galleryPathPrefix:'gallery/true-travel',
-    pages:[
-      {key:'index',label:'Homepage',path:'index.html',description:'Landing hero, coastal storytelling, and the main booking handoff.'},
-      {key:'tours',label:'Tours',path:'tours.html',description:'Tour discovery, normal vs combo distinction, and guided booking handoff.'},
-      {key:'gallery',label:'Gallery',path:'gallery.html',description:'Public image collection powered by the True Travel gallery library.'},
-      {key:'contact',label:'Contact',path:'contact.html',description:'Lean contact details and map experience.'},
-      {key:'booking',label:'Booking Form',path:'booking.html',description:'True Travel reservation form and payment handoff.'},
-      {key:'services',label:'Services Feed',path:'services.html',description:'Service list powered by the shared SkyBook catalog.'},
-      {key:'service-detail',label:'Service Detail',path:'service.html?service=pelican-point-kayaking',description:'Single service storytelling and booking entry.'},
-      {key:'lookup',label:'Booking Lookup',path:'booking-lookup.html',description:'Guest lookup experience for existing reservations.'},
-      {key:'success',label:'Booking Success',path:'booking-success.html',description:'Post-booking confirmation state for guests.'}
-    ]
-  },
   iventure:{
     label:'Iventure',
     vibe:'Sand-and-dune public site',
@@ -78,7 +56,7 @@ const requestedBrandCode=pageUrl.searchParams.get('brand')?.trim().toLowerCase()
 const storedBrandCode=(window.localStorage.getItem(DESIGNER_BRAND_STORAGE_KEY)||'').trim().toLowerCase()
 
 const isValidBrandCode=brandCode=>Boolean(brandCode)&&Object.prototype.hasOwnProperty.call(DESIGNER_BRANDS,brandCode)
-const getBrandConfig=brandCode=>DESIGNER_BRANDS[brandCode]||DESIGNER_BRANDS['true-travel']
+const getBrandConfig=brandCode=>DESIGNER_BRANDS[brandCode]||DESIGNER_BRANDS.iventure
 const getBrandPages=brand=>Array.isArray(brand?.pages)&&brand.pages.length ? brand.pages : [{key:'index',label:'Homepage',path:brand?.homePath||'index.html',description:'Public homepage workspace.'}]
 const isStudioPanel=value=>['pages','catalog','gallery'].includes(String(value||'').trim())
 
@@ -103,7 +81,7 @@ const requestedRoute=parseStudioHash()
 
 let activeBrandCode=isValidBrandCode(requestedBrandCode)
   ? requestedBrandCode
-  : (isValidBrandCode(storedBrandCode) ? storedBrandCode : 'true-travel')
+  : (isValidBrandCode(storedBrandCode) ? storedBrandCode : 'iventure')
 
 let activePanel=requestedRoute.panel
 let activePageKey=requestedRoute.pageKey
@@ -113,7 +91,7 @@ let galleryLibraryItems=[]
 let galleryLoadedBrandCode=''
 let isGalleryUploading=false
 
-const shouldPromptForBrand=!isValidBrandCode(requestedBrandCode)
+const shouldPromptForBrand=!isValidBrandCode(requestedBrandCode)&&Object.keys(DESIGNER_BRANDS).length>1
 
 const frame=document.getElementById('previewFrame')
 const statusNode=document.getElementById('adminStatus')
@@ -288,7 +266,7 @@ const formatDateTime=value=>{
 
 const getBrandVisibilityLabel=service=>{
   const labels=getServiceBrandCodes(service).map(code=>getBrandConfig(code).label)
-  if(labels.length===2)return 'True Travel + Iventure'
+  if(labels.length>1)return labels.join(' + ')
   return labels[0]||'No brands selected'
 }
 
@@ -472,9 +450,6 @@ const getGalleryPathPrefix=brand=>safeText(brand.galleryPathPrefix)||`${GALLERY_
 const getGalleryPagePath=brand=>safeText(brand.galleryPath)||getPageConfig(brand,'gallery')?.path||brand.homePath||'index.html'
 
 const getGalleryLibraryDescription=brand=>{
-  if(activeBrandCode==='true-travel'){
-    return 'These images feed the True Travel gallery page once they are published.'
-  }
   return 'These images are stored in the shared brand library for future Iventure gallery use.'
 }
 
@@ -518,7 +493,7 @@ const updateBrandChrome=()=>{
 
   if(openGalleryPageLink){
     openGalleryPageLink.href=buildSiteUrl(brand,getGalleryPagePath(brand))
-    openGalleryPageLink.textContent=activeBrandCode==='true-travel' ? 'Open Gallery Page' : 'Open Brand Site'
+    openGalleryPageLink.textContent='Open Brand Site'
   }
   if(openCatalogAdminLink){
     openCatalogAdminLink.href='booking-admin.html?tab=services'

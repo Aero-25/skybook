@@ -1,7 +1,7 @@
 {
   "name": "SkyBook",
   "short_name": "SkyBook",
-  "description": "SkyBook — reservations, bookings, tours and reports for True Travel and Iventure.",
+  "description": "SkyBook — reservations, bookings, tours and reports for Iventure.",
   "id": "/booking-admin.html",
   "start_url": "/booking-admin.html",
   "scope": "/",

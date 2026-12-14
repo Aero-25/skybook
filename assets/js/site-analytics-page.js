@@ -206,7 +206,7 @@
     word_of_mouth: 'Friend / word of mouth', returning: 'Returning guest', hotel: 'Hotel / lodge / guesthouse',
     agent: 'Tour agent / reseller', travel_site: 'TripAdvisor / travel site', walk_in: 'Walk-in / saw us in town', other: 'Other'
   };
-  const SITE_URLS = { 'iventure': 'https://iventuretours.net/', 'true-travel': 'https://www.truetravelnam.net/' };
+  const SITE_URLS = { 'iventure': 'https://iventuretours.net/' };
   // Meta ads pass the campaign id unless the URL parameters ask for the name.
   const campaignName = l => /^\d{12,}$/.test(String(l || '')) ? `Meta campaign …${String(l).slice(-6)}` : (l || 'None');
 
@@ -587,7 +587,7 @@
     $('sub').textContent = 'Loading…';
     try {
       render(await load());
-      $('sub').textContent = `${state.brand === 'iventure' ? 'Iventure' : 'True Travel'} · ${state.from} to ${state.to}`;
+      $('sub').textContent = `Iventure · ${state.from} to ${state.to}`;
     } catch (err) {
       if (err && err.message === 'AUTH') {
         location.href = 'login.html?next=analytics.html';

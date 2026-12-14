@@ -1,6 +1,8 @@
 # SkyBook
 
-SkyBook is the small booking console behind the public **True Travel** and **Iventure** websites. It is deliberately simple and looks and works like SkyTrack (the Sea Breeze console): a top bar, seven pages, plain cards and tables.
+SkyBook is the small booking console behind the public **Iventure** website.
+
+**True Travel has merged into Iventure** (December 2026) and is no longer a brand in SkyBook. Its website stays up until the end of February 2027 and still takes bookings: booking-api books each one as an Iventure booking (IV reference, Iventure emails and invoices), with `metadata.site_brand = 'true-travel'`. The guest's confirmation email opens with a welcome note explaining that Iventure now looks after the booking, and staff see "booked on the True Travel site" on the reservation. Older True Travel bookings were moved to Iventure by migration `202612140002` (`metadata.former_brand` keeps the old brand, and the migration shows how to undo it). The brand list lives in `RETIRED_BRANDS` in `supabase/functions/booking-api/index.ts`. It is deliberately simple and looks and works like SkyTrack (the Sea Breeze console): a top bar, seven pages, plain cards and tables.
 
 ## What it does
 
@@ -70,5 +72,5 @@ SKYBOOK_ADMIN_USERNAME=... SKYBOOK_ADMIN_PASSWORD=... npm run test:smoke
 
 ## Related repositories
 
-- `true-travel-site`
 - `iventure-site`
+- `true-travel-site` (closing end of February 2027; its bookings arrive as Iventure bookings)

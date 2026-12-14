@@ -7,16 +7,15 @@ window.TrueTravelBooking=(()=>{
   }
 
   const DEFAULT_CONFIG={
-    projectName:'True Travel',
-    brandCode:'true-travel',
+    projectName:'Iventure',
+    brandCode:'iventure',
     currency:'NAD',
     currencySymbol:'N$',
     locale:'en-NA',
-    supportEmail:'bookings@truetravelnam.net',
+    supportEmail:'bookings@iventuretours.net',
     supportPhone:'+264813224270',
     supportWhatsApp:'+264813224270',
     supportEmailsByBrand:{
-      'true-travel':'bookings@truetravelnam.net',
       iventure:'bookings@iventuretours.net'
     },
     lookupWindowDays:365,
@@ -34,14 +33,6 @@ window.TrueTravelBooking=(()=>{
   }
 
   const BRAND_CATALOG={
-    'true-travel':{
-      code:'true-travel',
-      projectName:'True Travel',
-      supportEmail:'bookings@truetravelnam.net',
-      supportPhone:'+264813224270',
-      supportWhatsApp:'+264813224270',
-      bookingPrefix:'TT'
-    },
     iventure:{
       code:'iventure',
       projectName:'Iventure',
@@ -61,7 +52,7 @@ window.TrueTravelBooking=(()=>{
   const DEFAULT_EMAIL_TEMPLATES={
     booking_received:{
       subject:'We received your booking request {{booking_reference}}',
-      body:'Hi {{customer_name}},\n\nWe received your True Travel booking request for {{service_name}}.\nReference: {{booking_reference}}\nPreferred date: {{booking_date}}\n\nYour booking is under review by a True Travel consultant. A consultant will reach out shortly with the next steps.\n\nTrue Travel\n{{brand_support_email}}\n{{brand_support_phone}}'
+      body:'Hi {{customer_name}},\n\nWe received your booking request for {{service_name}}.\nReference: {{booking_reference}}\nPreferred date: {{booking_date}}\n\nYour booking is under review by a True Travel consultant. A consultant will reach out shortly with the next steps.\n\nTrue Travel\n{{brand_support_email}}\n{{brand_support_phone}}'
     },
     payment_request:{
       subject:'Payment request for {{booking_reference}}',
@@ -153,13 +144,15 @@ window.TrueTravelBooking=(()=>{
   const detectBrandCode=()=>{
     const pageBrand=getPageBrandCode()
     if(pageBrand)return pageBrand
-    return 'true-travel'
+    return 'iventure'
   }
-  const getBrandConfig=brandCode=>BRAND_CATALOG[toSlug(brandCode)]||BRAND_CATALOG['true-travel']
+  const getBrandConfig=brandCode=>BRAND_CATALOG[toSlug(brandCode)]||BRAND_CATALOG.iventure
   const readConfig=()=>{
     const savedConfig=readJson(STORAGE_KEYS.BOOKING_CONFIG_KEY,{})
     const stored={...DEFAULT_CONFIG,...savedConfig}
-    const brandCode=toSlug(getPageBrandCode()||savedConfig.brandCode||DEFAULT_CONFIG.brandCode)||'true-travel'
+    // A brand saved in this browser before True Travel closed falls back to Iventure.
+    const savedBrand=BRAND_CATALOG[toSlug(savedConfig.brandCode)] ? savedConfig.brandCode : ''
+    const brandCode=toSlug(getPageBrandCode()||savedBrand||DEFAULT_CONFIG.brandCode)||'iventure'
     return {
       ...stored,
       ...getBrandConfig(brandCode),
@@ -1107,7 +1100,7 @@ window.TrueTravelBooking=(()=>{
       if(!booking)throw new Error('Booking not found.')
       const previousStatus=booking.status
       const token=uid('paylink')
-      const url=new URL('payment.html','https://truetravelnam.net/')
+      const url=new URL('payment.html','https://www.iventuretours.net/')
       url.searchParams.set('reference',booking.reference)
       url.searchParams.set('token',token)
       url.searchParams.set('source','skybook')
@@ -1211,7 +1204,7 @@ window.TrueTravelBooking=(()=>{
     }
     // Discount QR — create
     if(method==='POST'&&parts[0]==='admin'&&parts[1]==='discount-qr'&&!parts[2]){
-      const brand=safeText(body?.brand_code)||'true-travel'
+      const brand=safeText(body?.brand_code)||'iventure'
       const kind=safeText(body?.kind)||'campaign'
       const code=Array.from({length:11},()=>'0123456789ABCDEFGHJKMNPQRSTVWXYZ'[Math.floor(Math.random()*32)]).join('')
       const row={id:'qr_'+Date.now(),code,description:safeText(body?.label)||`${brand} discount`,discount_type:safeText(body?.discount_type)||'percentage',discount_value:Number(body?.discount_value||0),is_active:true,is_qr:true,kind,brand_code:brand,service_id:safeText(body?.service_id)||null,label:safeText(body?.label)||null,usage_limit:kind==='single_use'?1:(body?.max_redemptions?Number(body.max_redemptions):null),usage_count:0,ends_at:safeText(body?.ends_at)||null,created_at:new Date().toISOString()}

@@ -16,14 +16,6 @@ const {
 const DESIGNER_CONFIG=window.SkyBookConfig||{}
 const DESIGNER_BRAND_STORAGE_KEY=DESIGNER_CONFIG.brandStorageKey||'skybook_designer_brand'
 const DESIGNER_BRANDS=DESIGNER_CONFIG.brands||{
-  'true-travel':{
-    label:'True Travel',
-    vibe:'Ocean-led public site',
-    siteBase:'https://true-travel-site.pages.dev',
-    homePath:'index.html',
-    toursPath:'tours.html',
-    toursLabel:'Tours'
-  },
   'iventure':{
     label:'Iventure',
     vibe:'Sand-and-dune public site',
@@ -42,8 +34,8 @@ const storedBrandCode=(window.localStorage.getItem(DESIGNER_BRAND_STORAGE_KEY)||
 const isValidBrandCode=brandCode=>Boolean(brandCode)&&Object.prototype.hasOwnProperty.call(DESIGNER_BRANDS,brandCode)
 const activeBrandCode=isValidBrandCode(requestedBrandCode)
   ? requestedBrandCode
-  : (isValidBrandCode(storedBrandCode) ? storedBrandCode : 'true-travel')
-const activeBrand=DESIGNER_BRANDS[activeBrandCode]||DESIGNER_BRANDS['true-travel']
+  : (isValidBrandCode(storedBrandCode) ? storedBrandCode : 'iventure')
+const activeBrand=DESIGNER_BRANDS[activeBrandCode]||DESIGNER_BRANDS.iventure
 
 window.localStorage.setItem(DESIGNER_BRAND_STORAGE_KEY,activeBrandCode)
 

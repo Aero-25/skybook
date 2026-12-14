@@ -259,7 +259,7 @@ export const buildSupportTicketEmail=({ reference, createdAt, category, message,
   <tr><td style="padding:30px 32px 0"><div style="height:1px;background:#e3eaf1;line-height:1px;font-size:1px">&nbsp;</div></td></tr>
   <tr><td style="padding:18px 32px 26px;font-family:${font};font-size:13px;line-height:20px;color:#6b7f91">${replyLine}</td></tr>
 </table>
-<div style="padding-top:16px;font-family:${font};font-size:12px;line-height:18px;color:#8a9aaa;text-align:center">Logged from the SkyBook support bubble · True Travel &amp; Iventure</div>
+<div style="padding-top:16px;font-family:${font};font-size:12px;line-height:18px;color:#8a9aaa;text-align:center">Logged from the SkyBook support bubble · Iventure</div>
 </td></tr>
 </table>
 </body>

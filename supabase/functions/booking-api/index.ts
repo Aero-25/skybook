@@ -178,6 +178,23 @@ const BRAND_EMAIL_NAMES={
   'true-travel':'True Travel',
   iventure:'Iventure'
 }
+// Brands removed from SkyBook, and the brand that now handles their guests.
+// True Travel has merged into Iventure and is no longer a brand here: its
+// website keeps sending bookings until it closes, and each one is booked as an
+// Iventure booking (IV reference, Iventure emails and invoices). metadata.site_brand
+// keeps the website it came from, so the guest gets a welcome note and staff
+// can see where the booking was made. Its older bookings were moved to Iventure
+// by migration 202612140002 (metadata.former_brand keeps the old brand).
+// The True Travel website closes at the end of February 2027.
+const RETIRED_BRANDS:Record<string,{ successor:string }>={
+  'true-travel':{ successor:'iventure' }
+}
+const DEFAULT_BOOKING_BRAND='iventure'
+const successorBrand=(code:unknown)=>{
+  const normalized=String(code ?? '').trim()
+  return RETIRED_BRANDS[normalized]?.successor || normalized
+}
+const isRetiredBrand=(code:unknown)=>Boolean(RETIRED_BRANDS[String(code ?? '').trim()])
 const DEFAULT_BRAND_DIRECTORY:Record<string,Json>={
   'true-travel':{
     code:'true-travel',
@@ -199,7 +216,10 @@ const DEFAULT_BRAND_DIRECTORY:Record<string,Json>={
     name:'Iventure',
     booking_prefix:'IV',
     invoice_prefix:'IVT',
-    logo_url:'https://asagrwkixsaltkkrqdsz.supabase.co/storage/v1/object/public/Iventure/IV%20Logo.png',
+    // The file behind the old storage URL (Iventure/IV Logo.png) is gone, so guest
+    // emails showed a broken image and invoices fell back to text. The white long
+    // logo sits on the dark email header and the gold invoice header alike.
+    logo_url:'https://www.iventuretours.net/assets/media/brand/iv-logo-long-white.png',
     support_email:BRAND_SUPPORT_EMAILS.iventure,
     support_phone:'+264813224270',
     support_whatsapp:'+264813224270',
@@ -350,12 +370,14 @@ const getRequestBrandCode=(request:Request, payload:Json={})=>{
   const headerBrand=normalizeText(request.headers.get('x-brand-code'))
   const queryBrand=normalizeText(new URL(request.url).searchParams.get('brand'))
   const bodyBrand=normalizeText(payload.brand_code)
-  return bodyBrand || headerBrand || queryBrand || 'true-travel'
+  return bodyBrand || headerBrand || queryBrand || DEFAULT_BOOKING_BRAND
 }
 
+// The console's brand list. A retired brand is left out, so SkyBook never offers it.
 const listBrands=async()=>{
   const brands=await safeTableSelect<Json>(adminClient.from('brands').select('*').order('sort_order',{ascending:true}),[])
-  return brands.length ? brands.map(brand=>mergeBrandProfile(brand)) : Object.values(DEFAULT_BRAND_DIRECTORY).map(brand=>mergeBrandProfile(brand))
+  return (brands.length ? brands.map(brand=>mergeBrandProfile(brand)) : Object.values(DEFAULT_BRAND_DIRECTORY).map(brand=>mergeBrandProfile(brand)))
+    .filter(brand=>!isRetiredBrand(brand.code))
 }
 
 const getBrandByCode=async(code:string)=>{
@@ -372,6 +394,13 @@ const formatReference=(prefix='TT')=>{
 }
 
 const defaultEmailTemplates={
+  // Sent instead of booking_received when the guest booked on a retired brand's
+  // website (True Travel). {{previous_brand_name}} is that brand, {{brand_name}}
+  // the one now looking after the booking.
+  booking_received_merged:{
+    subject:'Your {{previous_brand_name}} booking is in good hands with {{brand_name}} · {{booking_reference}}',
+    body:'Hi {{customer_name}},\n\nThank you for booking with {{previous_brand_name}}.\n\nWe are delighted to share that {{previous_brand_name}} is joining our main company, {{brand_name}}. Your booking will be confirmed and looked after by the {{brand_name}} team, so from here on you will hear from us as {{brand_name}}.\n\nNothing changes for your trip: the same tours, the same experienced local guides and the same care in every detail. We have brought our teams together for one reason, to make your experience with us even smoother.\n\nYour booking request\nReference: {{booking_reference}}\nTour: {{service_name}}\nPreferred date: {{booking_date}}\n\nA consultant will be in touch shortly to confirm timing, pickup and payment. Please keep your reference handy.\n\nWarm regards,\nThe {{brand_name}} team\n{{brand_support_email}}\n{{brand_support_phone}}'
+  },
   booking_received:{
     subject:'We received your booking request {{booking_reference}}',
     body:'Hi {{customer_name}},\n\nWe received your {{brand_name}} booking request for {{service_name}}.\nReference: {{booking_reference}}\nPreferred date: {{booking_date}}\n\nYour booking is under review by a {{brand_name}} consultant. A consultant will reach out shortly with the next steps.\n\n{{brand_name}}\n{{brand_support_email}}\n{{brand_support_phone}}'
@@ -750,7 +779,8 @@ const fetchMemoryBookingByReference=async(referenceInput:unknown,brandCodeInput=
   )
   if(!booking)throw new Error('No memories found for that reference yet.')
   const requestedBrand=normalizeText(brandCodeInput)
-  if(requestedBrand && normalizeText(booking.brand_code)!==requestedBrand){
+  // A retired brand's site also finds the bookings its successor now handles.
+  if(requestedBrand && ![requestedBrand,successorBrand(requestedBrand)].includes(normalizeText(booking.brand_code))){
     throw new Error('No memories found for that reference yet.')
   }
   return booking
@@ -769,7 +799,7 @@ const fetchMemoryBookingByDate=async(dateInput:unknown,brandCodeInput='')=>{
   const booking=data as Json|null
   if(!booking)throw new Error('No memories found for that date. Please check the date and try again.')
   const requestedBrand=normalizeText(brandCodeInput)
-  if(requestedBrand && normalizeText(booking.brand_code)!==requestedBrand){
+  if(requestedBrand && ![requestedBrand,successorBrand(requestedBrand)].includes(normalizeText(booking.brand_code))){
     throw new Error('No memories found for that date. Please check the date and try again.')
   }
   return booking
@@ -2198,13 +2228,26 @@ const renderBookingReceivedHtml=(vars:Record<string,string>,brandCode:string):st
   // the built-in brand artwork only when a brand has none.
   const logo=normalizeText(vars.brand_logo) || (isTT
     ?'https://asagrwkixsaltkkrqdsz.supabase.co/storage/v1/object/public/True%20Travel/TT_Logo-removebg-preview.png'
-    :'https://asagrwkixsaltkkrqdsz.supabase.co/storage/v1/object/public/Iventure/IV%20Logo.png')
+    :'https://www.iventuretours.net/assets/media/brand/iv-logo-long-white.png')
   // Everything below is interpolated into markup, so escape at the source.
   const brand=escapeHtml(vars.brand_name||'True Travel')
   const em=escapeHtml(vars.brand_support_email||'')
   const ph=escapeHtml(vars.brand_support_phone||'')
   const emailRow=em?`<p style="margin:4px 0;font-size:14px"><a href="mailto:${em}" style="color:${accent};text-decoration:none">${em}</a></p>`:''
   const phoneRow=ph?`<p style="margin:4px 0;font-size:14px;color:#555">${ph}</p>`:''
+  const article=/^[aeiou]/i.test(normalizeText(vars.brand_name)) ? 'An' : 'A'
+  // Set when the guest booked on a retired brand's website (True Travel): the
+  // booking is now handled by this brand, so the email opens by saying so.
+  const previous=escapeHtml(vars.previous_brand_name||'')
+  const intro=previous
+    ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 28px;background:${bg};border-radius:10px;border:1px solid ${accent}"><tr><td style="padding:24px 26px">
+<p style="margin:0 0 10px;font-size:12px;font-weight:700;color:${primary};letter-spacing:2px;text-transform:uppercase">A warm welcome to ${brand}</p>
+<p style="margin:0 0 12px;color:#444;font-size:15px;line-height:1.7">Thank you for booking with ${previous}. We are delighted to share that ${previous} is joining our main company, <strong>${brand}</strong>, so your booking will be confirmed and looked after by the ${brand} team.</p>
+<p style="margin:0 0 12px;color:#444;font-size:15px;line-height:1.7">Nothing changes for your trip: the same tours, the same experienced local guides and the same care in every detail. We have brought our teams together for one reason, to make your experience with us even smoother.</p>
+<p style="margin:0;color:#444;font-size:15px;line-height:1.7">From here on you will hear from us as ${brand}. Your booking reference below is all you need.</p>
+</td></tr></table>
+<p style="margin:0 0 28px;color:#555;font-size:15px;line-height:1.65">We have received your booking request and a consultant will be in touch shortly to confirm timing, pickup details, and payment.</p>`
+    : `<p style="margin:0 0 28px;color:#555;font-size:15px;line-height:1.65">Thank you for choosing <strong>${brand}</strong>! We have received your booking request and a consultant will be in touch shortly to confirm timing, pickup details, and payment.</p>`
   return `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Booking Received – ${brand}</title></head>
 <body style="margin:0;padding:0;background:${bg};font-family:Arial,Helvetica,sans-serif">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:${bg}"><tr><td align="center" style="padding:32px 16px">
@@ -2215,7 +2258,7 @@ const renderBookingReceivedHtml=(vars:Record<string,string>,brandCode:string):st
 </td></tr>
 <tr><td style="padding:40px 40px 28px">
 <p style="margin:0 0 8px;color:#333;font-size:16px">Hi <strong>${escapeHtml(vars.customer_name)}</strong>,</p>
-<p style="margin:0 0 28px;color:#555;font-size:15px;line-height:1.65">Thank you for choosing <strong>${brand}</strong>! We have received your booking request and a consultant will be in touch shortly to confirm timing, pickup details, and payment.</p>
+${intro}
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:28px"><tr>
 <td style="background:${bg};border-radius:8px;padding:22px;text-align:center;border:2px solid ${accent}">
 <p style="margin:0 0 6px;font-size:11px;letter-spacing:2px;text-transform:uppercase;color:#888">Booking Reference</p>
@@ -2231,13 +2274,14 @@ const renderBookingReceivedHtml=(vars:Record<string,string>,brandCode:string):st
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:28px;background:${bg};border-radius:8px;border-left:4px solid ${accent}">
 <tr><td style="padding:20px">
 <p style="margin:0 0 8px;font-size:12px;font-weight:700;color:${primary};letter-spacing:1px;text-transform:uppercase">What happens next</p>
-<p style="margin:0;font-size:14px;color:#555;line-height:1.7">A ${brand} consultant will contact you within a few hours to confirm your booking, arrange pickup, and share payment instructions. Please keep your reference number handy.</p>
+<p style="margin:0;font-size:14px;color:#555;line-height:1.7">${article} ${brand} consultant will contact you within a few hours to confirm your booking, arrange pickup, and share payment instructions. Please keep your reference number handy.</p>
 </td></tr></table>
 <p style="margin:0 0 6px;font-size:14px;color:#555">Questions? We are always here:</p>
 ${emailRow}${phoneRow}
 </td></tr>
 <tr><td style="background:${primary};padding:24px 40px;text-align:center">
 <p style="margin:0 0 4px;font-size:13px;color:rgba(255,255,255,.6)">${brand} · Walvis Bay, Namibia</p>
+${previous?`<p style="margin:0 0 4px;font-size:12px;color:rgba(255,255,255,.5)">${previous} is joining ${brand}.</p>`:''}
 <p style="margin:0;font-size:12px;color:rgba(255,255,255,.35)">This is an automated booking confirmation. Please do not reply to this email.</p>
 </td></tr>
 </table>
@@ -2279,7 +2323,7 @@ const humanizeFieldKey=(key:string)=>normalizeText(key)
 // would only add noise to an ops email.
 const CONSULTANT_METADATA_SKIP=new Set([
   'custom_fields','customer_snapshot','source','brand_code','source_page',
-  'created_via','guide_name','payment_link','operational_details'
+  'created_via','guide_name','payment_link','operational_details','site_brand'
 ])
 
 type DetailRow=[string,string]
@@ -2306,6 +2350,7 @@ const buildConsultantSections=(
   sections.push({ title:'Booking', rows:[
     ['Reference',normalizeText(booking.reference)],
     ['Brand',normalizeText(brand?.name) || normalizeText(booking.brand_code)],
+    ['Booked on',normalizeText(metadata.site_brand) ? `${BRAND_EMAIL_NAMES[normalizeText(metadata.site_brand) as keyof typeof BRAND_EMAIL_NAMES] || normalizeText(metadata.site_brand)} website${isRetiredBrand(metadata.site_brand) ? ` (now handled by ${normalizeText(brand?.name) || successorBrand(metadata.site_brand)})` : ''}` : ''],
     ['Status',normalizeText(booking.status)],
     ['Payment status',normalizeText(booking.payment_status) || 'Not recorded'],
     ['Service / tour',normalizeText(service?.name)],
@@ -2460,11 +2505,18 @@ const performQueuedEmailJob=async(job:Json)=>{
     const emailTemplates=await getSettingValue('email_templates',defaultEmailTemplates)
     const fallbackTemplate=(defaultEmailTemplates as unknown as Record<string,Json>)[templateKey] || defaultEmailTemplates.status_changed
     const configuredTemplate=(((emailTemplates||{}) as Json)[templateKey] || fallbackTemplate) as Json
-    const template=templateKey==='booking_received' && normalizeText(booking.brand_code)==='true-travel'
-      ? defaultEmailTemplates.booking_received as unknown as Json
-      : configuredTemplate
-    const configuredSupportEmail=await getConfiguredBrandSupportEmail(normalizeText(booking.brand_code) || 'true-travel')
     const bookingMetadata=normalizeJsonRecord(booking.metadata)
+    // Booked on a retired brand's website and now handled by the brand that replaced it.
+    const siteBrand=normalizeText(bookingMetadata.site_brand)
+    const previousBrandName=isRetiredBrand(siteBrand) && successorBrand(siteBrand)===normalizeText(booking.brand_code)
+      ? (BRAND_EMAIL_NAMES[siteBrand as keyof typeof BRAND_EMAIL_NAMES] || siteBrand)
+      : ''
+    const template=templateKey==='booking_received' && previousBrandName
+      ? defaultEmailTemplates.booking_received_merged as unknown as Json
+      : templateKey==='booking_received' && normalizeText(booking.brand_code)==='true-travel'
+        ? defaultEmailTemplates.booking_received as unknown as Json
+        : configuredTemplate
+    const configuredSupportEmail=await getConfiguredBrandSupportEmail(normalizeText(booking.brand_code) || DEFAULT_BOOKING_BRAND)
     const customFields=normalizeJsonRecord(bookingMetadata.custom_fields)
     const customDetails=Object.keys(customFields).length ? JSON.stringify(customFields) : 'None captured'
     const totalAmount=`${normalizeText(booking.currency_code) || 'NAD'} ${Number(booking.total_amount || 0).toFixed(2)}`
@@ -2495,7 +2547,11 @@ const performQueuedEmailJob=async(job:Json)=>{
       // Resolved brand logo (admin setting → brand metadata → built-in default),
       // the same source the invoice PDF uses, so a logo change in the admin
       // reaches guest email and documents together.
-      brand_logo:normalizeText(brand?.logo_url)
+      brand_logo:normalizeText(brand?.logo_url),
+      previous_brand_name:previousBrandName
+    }
+    if(templateKey==='consultant_alert' && previousBrandName && !subject){
+      subject=renderTemplate(String(template.subject || fallbackTemplate.subject),templateVariables)+` (via the ${previousBrandName} website)`
     }
     if(!subject)subject=renderTemplate(String(template.subject || fallbackTemplate.subject),templateVariables)
     if(!body)body=renderTemplate(String(template.body || fallbackTemplate.body),templateVariables)
@@ -2985,7 +3041,7 @@ const applyPromotions=async(service:Json,payload:Json,pricingBase:{ totalAmount:
   let couponReserved:{id:string,amount:number}|null=null
 
   if(couponCode){
-    const brandForCoupon=normalizeText(payload.brand_code)||'true-travel'
+    const brandForCoupon=normalizeText(payload.brand_code)||DEFAULT_BOOKING_BRAND
     const serviceIdForCoupon=String((service as Json)?.id || '')||null
     const { data:redeemRows, error:redeemError }=await adminClient.rpc('redeem_coupon',{
       p_code:couponCode, p_brand:brandForCoupon, p_service_id:serviceIdForCoupon
@@ -3062,7 +3118,7 @@ const brandBookingUrl=async(brandCode:string)=>{
 
 const createDiscountQr=async(payload:Json)=>{
   const brand=normalizeText(payload.brand_code)
-  if(!['true-travel','iventure'].includes(brand))throw new Error('A valid brand_code is required.')
+  if(!['true-travel','iventure'].includes(brand)||isRetiredBrand(brand))throw new Error('A valid brand_code is required.')
   const discountType=normalizeText(payload.discount_type)||'percentage'
   if(!['percentage','fixed'].includes(discountType))throw new Error('discount_type must be percentage or fixed.')
   const discountValue=Number(payload.discount_value||0)
@@ -4174,7 +4230,7 @@ const resolvePriceOverride=(payload:Json,requestMetadata:Json,existingMetadata:J
   return readPriceOverride(existingMetadata)
 }
 
-const createBooking=async(payload:Json,{isAdmin=false,userId='',brandCode='true-travel'}={})=>{
+const createBooking=async(payload:Json,{isAdmin=false,userId='',brandCode=DEFAULT_BOOKING_BRAND}={})=>{
   const settings=await getSettingValue('config',{
     currency:'NAD',
     paymentMode:'deposit',
@@ -4182,8 +4238,17 @@ const createBooking=async(payload:Json,{isAdmin=false,userId='',brandCode='true-
     taxRate:0,
     serviceFee:0
   })
-  const brand=await getBrandByCode(brandCode)
-  const service=await getServiceBySlug(normalizeText(payload.service_slug),true,brandCode)
+  // The site the request came from, and the brand that handles the booking. They differ only for a
+  // retired brand: a True Travel website booking is booked as Iventure. The tour must still be one
+  // that site shows, so a website booking looks its tour up under the site's own brand.
+  const siteBrandCode=normalizeText(brandCode) || DEFAULT_BOOKING_BRAND
+  const bookingBrandCode=successorBrand(siteBrandCode)
+  const fromRetiredSite=!isAdmin && isRetiredBrand(siteBrandCode)
+  const siteBrandName=BRAND_EMAIL_NAMES[siteBrandCode as keyof typeof BRAND_EMAIL_NAMES] || siteBrandCode
+  const brand=await getBrandByCode(bookingBrandCode)
+  const bookingBrand=String(brand.code || bookingBrandCode)
+  const formBrandCode=isAdmin ? bookingBrand : siteBrandCode
+  const service=await getServiceBySlug(normalizeText(payload.service_slug),true,formBrandCode)
   validatePublicBookingPayload(service,{...payload,admin_created:isAdmin})
   const basePricing=calculatePricing(service,payload,settings as Json)
   const promotionState=await applyPromotions(service as unknown as Json,payload,basePricing)
@@ -4191,12 +4256,14 @@ const createBooking=async(payload:Json,{isAdmin=false,userId='',brandCode='true-
   try{
   const pricing=calculatePricing(service,payload,settings as Json,promotionState.totalDiscountAmount)
   const requestMetadata=(payload.metadata && typeof payload.metadata==='object' && !Array.isArray(payload.metadata) ? payload.metadata : {}) as Json
-  await validateCustomBookingFields(String(brand.code || brandCode),requestMetadata,true)
+  await validateCustomBookingFields(formBrandCode,requestMetadata,true)
   const requestSource=normalizeText(payload.source) || normalizeText(requestMetadata.source)
-  const bookingSource=requestSource || (isAdmin ? 'admin' : 'website')
+  // A retired brand's site names itself in its source ("true_travel_public_booking"); the booking is
+  // simply a website booking now, and metadata.site_brand records which website.
+  const bookingSource=(fromRetiredSite ? '' : requestSource) || (isAdmin ? 'admin' : 'website')
   const customerSnapshot=buildBookingCustomerSnapshot(payload.customer as Json||{})
   const customer=await upsertCustomer(payload.customer as Json||{},{
-    brandCode:String(brand.code || brandCode),
+    brandCode:bookingBrand,
     bookingSource,
     sourcePage:normalizeText(payload.source_page) || normalizeText(requestMetadata.source_page),
     createdVia:normalizeText(payload.created_via) || normalizeText(requestMetadata.created_via) || (isAdmin ? 'skybook_admin' : 'website'),
@@ -4232,7 +4299,7 @@ const createBooking=async(payload:Json,{isAdmin=false,userId='',brandCode='true-
   }
   const buildBookingInsert=(nextReference:string)=>({
     reference:nextReference,
-    brand_code:String(brand.code || brandCode),
+    brand_code:bookingBrand,
     customer_id:customer.id,
     service_id:service.id,
     status:bookingStatus,
@@ -4258,7 +4325,10 @@ const createBooking=async(payload:Json,{isAdmin=false,userId='',brandCode='true-
       ...requestMetadata,
       ...(normalizeText(payload.guide_name) ? {guide_name:normalizeText(payload.guide_name)} : {}),
       source:bookingSource,
-      brand_code:String(brand.code || brandCode),
+      brand_code:bookingBrand,
+      // The website a guest booked on. Staff see it on the booking, Site Analytics counts a booking
+      // only for the site it was made on, and a retired brand's guests get a welcome note.
+      ...(isAdmin ? {} : {site_brand:siteBrandCode}),
       source_page:normalizeText(payload.source_page) || normalizeText(requestMetadata.source_page),
       created_via:normalizeText(payload.created_via) || normalizeText(requestMetadata.created_via) || (isAdmin ? 'skybook_admin' : 'website'),
       // Where the booking was made, set from the route that received it, never from the request, and
@@ -4310,7 +4380,7 @@ const createBooking=async(payload:Json,{isAdmin=false,userId='',brandCode='true-
     const auditInsert=await adminClient.from('coupon_redemptions').insert({
       coupon_id:promotionState.couponReserved.id,
       booking_id:bookingId,
-      brand_code:brandCode,
+      brand_code:siteBrandCode,
       amount:promotionState.couponReserved.amount
     })
     if(auditInsert.error && !String(auditInsert.error.code||'').includes('23505')){
@@ -4354,7 +4424,7 @@ const createBooking=async(payload:Json,{isAdmin=false,userId='',brandCode='true-
   const waChildren=Number(payload.child_quantity||0)
   const waPaxLabel=waAdults+waChildren>0 ? `${waAdults+waChildren} (${waAdults} adult${waAdults!==1?'s':''}, ${waChildren} child${waChildren!==1?'ren':''})` : String(pricing.quantity||1)
   const waLines=[
-    `New ${normalizeText(brand.name)||'True Travel'} booking!`,
+    `New ${normalizeText(brand.name)||'Iventure'} booking${fromRetiredSite ? ` (booked on the ${siteBrandName} website)` : ''}!`,
     '',
     `Customer: ${normalizeText(customer.full_name)||'Guest'}`,
     `Phone: ${normalizeText(customer.phone)||'Not provided'}`,
@@ -4381,7 +4451,7 @@ const createBooking=async(payload:Json,{isAdmin=false,userId='',brandCode='true-
   if(!isAdmin){
     await sendNewBookingPush({
       guestName:normalizeText(customer.full_name) || 'Guest',
-      brandLabel:String((brand as Json)?.name || brand.code || brandCode),
+      brandLabel:`${String((brand as Json)?.name || bookingBrand)}${fromRetiredSite ? ` (${siteBrandName} site)` : ''}`,
       serviceName:String((service as Json)?.name || ''),
       bookingId
     })
@@ -4390,7 +4460,8 @@ const createBooking=async(payload:Json,{isAdmin=false,userId='',brandCode='true-
   return {
     id:bookingId,
     reference,
-    brand_code:String(brand.code || brandCode),
+    brand_code:bookingBrand,
+    site_brand:siteBrandCode,
     status:bookingStatus,
     payment_status:paymentStatus,
     total_amount:pricing.totalAmount,
@@ -4419,7 +4490,9 @@ const updateBooking=async(id:string,payload:Json,userId:string)=>{
   const currentCustomer=await adminClient.from('customers').select('*').eq('id',existing.customer_id).single()
   const incomingCustomer=(payload.customer as Json)||{}
   const requestMetadata=(payload.metadata && typeof payload.metadata==='object' && !Array.isArray(payload.metadata) ? payload.metadata : {}) as Json
-  const nextBrandCode=normalizeText(payload.brand_code)||normalizeText(existing.brand_code)
+  // An old booking keeps a retired brand as history, but no booking can be moved onto one.
+  const requestedBrandCode=normalizeText(payload.brand_code)||normalizeText(existing.brand_code)
+  const nextBrandCode=requestedBrandCode===normalizeText(existing.brand_code) ? requestedBrandCode : successorBrand(requestedBrandCode)
   await validateCustomBookingFields(nextBrandCode,requestMetadata,Object.prototype.hasOwnProperty.call(requestMetadata,'custom_fields'))
   const nextSource=(Object.prototype.hasOwnProperty.call(payload,'source') ? normalizeText(payload.source) : '') || normalizeText(requestMetadata.source) || normalizeText(existing.source) || 'admin'
   const nextCustomerPayload={
@@ -4764,7 +4837,8 @@ const duplicateBooking=async(bookingId:string,payload:Json,userId:string)=>{
   )
   if(!booking)throw new Error('Booking not found.')
   const duplicatePayload={
-    brand_code:normalizeText(payload.brand_code) || normalizeText(booking.brand_code) || 'true-travel',
+    // A copy is new work, so a retired brand's booking is copied under the brand that replaced it.
+    brand_code:successorBrand(normalizeText(payload.brand_code) || normalizeText(booking.brand_code) || DEFAULT_BOOKING_BRAND),
     service_slug:normalizeText(payload.service_slug) || normalizeText((booking.services as Json | null)?.slug),
     preferred_date:normalizeText(payload.preferred_date) || normalizeText(booking.preferred_date),
     quantity:Number(payload.quantity || booking.quantity || 1),
@@ -5623,10 +5697,17 @@ const buildSiteAnalytics=async(brandCode:string,fromDate:string,toDate:string)=>
     selectAllRows<Json>(()=>adminClient.from('site_events').select('*')
       .eq('brand_code',brandCode).gte('created_at',fromDate).lte('created_at',toDate)
       .order('created_at',{ascending:true}).order('id',{ascending:true}),50000),
+    // A site's bookings are the ones booked on it. Bookings from the True Travel website are Iventure
+    // bookings now, but metadata.site_brand says they came from that site, not this one, and they are
+    // left out so the site's visits and its bookings still match up.
     selectAllRows<Json>(()=>adminClient.from('bookings')
       .select('id,reference,total_amount,currency_code,status,payment_status,source,preferred_date,confirmed_date,quantity,created_at,metadata,brand_code,customers(full_name,email,phone),services(name)')
       .eq('brand_code',brandCode).gte('created_at',fromDate).lte('created_at',toDate)
       .order('created_at',{ascending:true}).order('id',{ascending:true}),5000)
+      .then(rows=>rows.filter((booking:Json)=>{
+        const site=normalizeText(normalizeJsonRecord(booking.metadata).site_brand)
+        return !site || site===brandCode
+      }))
   ])
 
   const totals=summariseVisits(rows)
@@ -6144,6 +6225,11 @@ Deno.serve(async request=>{
     // Public analytics beacon. No auth: it only ever writes anonymous
     // aggregate rows, and answers 200 regardless so a tracking failure can
     // never surface as an error on a guest's page.
+    // A retired brand's site (True Travel) is no longer tracked in SkyBook: its beacons get the same
+    // quiet 200 and are not stored.
+    if(request.method==='POST'&&resource==='analytics'&&['collect','event'].includes(id)&&isRetiredBrand(brandCode)){
+      return json(200,{ ok:true })
+    }
     if(request.method==='POST'&&resource==='analytics'&&id==='collect'){
       return json(200,await recordSiteVisit(requestBody,brandCode).catch(()=>({ ok:false })))
     }
@@ -6253,7 +6339,7 @@ Deno.serve(async request=>{
       if(request.method==='GET'&&id==='analytics'){
         requireSkybookPermission(adminProfile,'reports')
         const params=new URL(request.url).searchParams
-        const requestedBrand=normalizeText(params.get('brand')) || brandCode || 'true-travel'
+        const requestedBrand=normalizeText(params.get('brand')) || brandCode || DEFAULT_BOOKING_BRAND
         const to=normalizeText(params.get('to')) || nowIso()
         const from=normalizeText(params.get('from'))
           || new Date(Date.now()-30*24*3600*1000).toISOString()

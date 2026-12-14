@@ -1,7 +1,9 @@
 /* SkyBook console — the lean SkyTrack-style admin.
  *
  * What it does, and nothing more:
- *   1. Website reservations from True Travel / Iventure wait for approval.
+ *   1. Website reservations wait for approval. True Travel has merged into
+ *      Iventure and is no longer a brand here: its website's bookings arrive
+ *      as Iventure bookings.
  *   2. Staff create manual bookings (the booking form is unchanged).
  *   3. Tours (services) and users are maintained here.
  *   4. The five reports, with PDF export.
@@ -105,7 +107,7 @@ const nodes={
   serviceDepartureTimesList:$('adminServiceDepartureTimesList'),serviceAddDepartureTime:$('adminServiceAddDepartureTime'),servicePickupTime:$('adminServicePickupTime'),serviceGuideSlot:$('adminServiceGuideSlot'),serviceSkipperSlot:$('adminServiceSkipperSlot'),
   serviceSummary:$('adminServiceSummary'),serviceLearnMoreDescription:$('adminServiceLearnMoreDescription'),
   serviceImageDropZone:$('adminServiceImageDropZone'),serviceImageInput:$('adminServiceImageInput'),serviceImagePreviews:$('adminServiceImagePreviews'),serviceLandscapeImages:$('adminServiceLandscapeImages'),
-  serviceBrandTrueTravel:$('adminServiceBrandTrueTravel'),serviceBrandIventure:$('adminServiceBrandIventure'),serviceActive:$('adminServiceActive'),deleteService:$('deleteServiceButton'),
+  serviceBrandIventure:$('adminServiceBrandIventure'),serviceActive:$('adminServiceActive'),deleteService:$('deleteServiceButton'),
   // users
   adminUsersTable:$('adminUsersTable'),adminUserForm:$('adminUserForm'),adminUserFormTitle:$('adminUserFormTitle'),adminUserId:$('adminUserId'),adminUserUsername:$('adminUserUsername'),
   adminUserFullName:$('adminUserFullName'),adminUserPassword:$('adminUserPassword'),adminUserRole:$('adminUserRole'),adminUserActive:$('adminUserActive'),
@@ -381,6 +383,17 @@ const statusTag=b=>{
 }
 const brandName=code=>state.brands.find(b=>b.code===code)?.name||(code==='iventure' ? 'Iventure' : code==='true-travel' ? 'True Travel' : label(code||'Unassigned'))
 const brandTag=code=>tag(code||'not_set',brandName(code))
+// True Travel merged into Iventure and is no longer a brand in SkyBook: it is
+// never offered in a picker or filter. The list is also known here so the
+// console holds the line even if the API still sends the brand.
+const RETIRED_BRAND_CODES=['true-travel']
+const isRetiredBrand=code=>RETIRED_BRAND_CODES.includes(code)||state.brands.some(b=>b.code===code&&b.retired===true)
+const bookableBrands=()=>state.brands.filter(b=>!isRetiredBrand(b.code))
+const defaultBrandCode=()=>bookableBrands()[0]?.code||'iventure'
+const brandOption=b=>`<option value="${attr(b.code)}">${esc(b.name)}</option>`
+// "Iventure · booked on the True Travel site" for a booking a retired brand's website sent in.
+const siteNote=b=>{ const site=text(meta(b).site_brand); return site&&site!==b?.brand_code ? `booked on the ${brandName(site)} site` : '' }
+const brandWithSite=b=>[brandName(b?.brand_code),siteNote(b)].filter(Boolean).join(' · ')
 const sourceLabel=b=>label(b?.source||meta(b).source||'website')
 const staffName=id=>state.staffDirectory.find(u=>u.id===id)?.full_name||state.adminUsers.find(u=>u.id===id)?.full_name||''
 const ownerName=b=>{
@@ -546,10 +559,10 @@ const renderReservations=()=>{
   const declined=byDateDesc(state.bookings.filter(wasDeclinedReservation),'updated_at').slice(0,40)
   nodes.reservationBadge.textContent=String(open.length)
   nodes.reservationBadge.hidden=open.length===0
-  nodes.reservationsSummary.textContent=`${open.length} awaiting approval · requests from True Travel and Iventure land here.`
+  nodes.reservationsSummary.textContent=`${open.length} awaiting approval · website requests land here.`
   nodes.reservationsTable.innerHTML=open.map(b=>`<tr data-open-reservation="${attr(b.id)}" class="is-clickable">
     <td class="num">${esc(b.reference)}<span class="sub">${esc(fmtDateTime(b.created_at))}</span></td>
-    <td><strong>${esc(b.customer_name||'Guest')}</strong><span class="sub">${esc(b.customer_email||'NA')}${b.customer_phone ? ` · ${esc(b.customer_phone)}` : ''}</span><span class="sub">${brandTag(b.brand_code)}</span></td>
+    <td><strong>${esc(b.customer_name||'Guest')}</strong><span class="sub">${esc(b.customer_email||'NA')}${b.customer_phone ? ` · ${esc(b.customer_phone)}` : ''}</span><span class="sub">${brandTag(b.brand_code)}${siteNote(b) ? ` <span class="adm-muted">${esc(siteNote(b))}</span>` : ''}</span></td>
     <td>${esc(b.service_name||'Tour not selected')}<span class="sub">${esc(pickupLabel(b))}</span></td>
     <td class="num">${esc(fmtDate(b.preferred_date))}</td>
     <td class="num">${esc(paxLabel(b))}</td>
@@ -559,7 +572,7 @@ const renderReservations=()=>{
       <button class="adm-btn ghost small" type="button" data-open-reservation="${attr(b.id)}">Review</button>
       <button class="adm-btn danger small" type="button" data-reservation-action="decline" data-id="${attr(b.id)}">Decline</button>
     </div></td>
-  </tr>`).join('')||emptyRow(7,'Nothing waiting. Website reservations from True Travel and Iventure land here.')
+  </tr>`).join('')||emptyRow(7,'Nothing waiting. Website reservations land here.')
   nodes.reservationsDeclined.innerHTML=declined.map(b=>`<tr>
     <td class="num">${esc(b.reference)}</td>
     <td>${esc(b.customer_name||'Guest')}<span class="sub">${brandTag(b.brand_code)}</span></td>
@@ -585,7 +598,7 @@ const submittedRows=b=>{
     rows.push({label:labelText,value:display})
   }
   add('Reference',b.reference)
-  add('Brand',brandName(b.brand_code))
+  add('Brand',brandWithSite(b))
   add('Source',sourceLabel(b))
   add('Submitted from',m.source_page||m.capture_page)
   add('Guest name',b.customer_name)
@@ -657,7 +670,7 @@ const renderReservationDetail=()=>{
         <h2>Guest</h2>
         ${detailGrid([
           {label:'Name',value:b.customer_name||'—'},{label:'Email',value:b.customer_email||'NA'},{label:'Phone',value:b.customer_phone||'—'},
-          {label:'Brand',value:brandName(b.brand_code)},{label:'Source',value:sourceLabel(b)},{label:'Pickup',value:pickupLabel(b)}
+          {label:'Brand',value:brandWithSite(b)},{label:'Source',value:sourceLabel(b)},{label:'Pickup',value:pickupLabel(b)}
         ])}
         <div class="detail-notes">${esc(b.customer_notes||b.notes||'No guest notes or pickup instructions were captured.')}</div>
       </section>
@@ -1272,10 +1285,10 @@ const renderFormOptions=()=>{
   const currentFilterService=nodes.bookingFilterService.value
   nodes.bookingFilterService.innerHTML=`<option value="">All tours</option>${serviceOptions}`
   nodes.bookingFilterService.value=currentFilterService
-  const brandOptions=state.brands.map(b=>`<option value="${attr(b.code)}">${esc(b.name)}</option>`).join('')
+  const brandOptions=bookableBrands().map(brandOption).join('')
   const currentBrand=nodes.bookingBrand.value
   nodes.bookingBrand.innerHTML=`<option value="">Choose brand</option>${brandOptions}`
-  nodes.bookingBrand.value=currentBrand||shared.readConfig().brandCode||state.brands[0]?.code||''
+  nodes.bookingBrand.value=bookableBrands().some(b=>b.code===currentBrand) ? currentBrand : defaultBrandCode()
   const currentFilterBrand=nodes.bookingFilterBrand.value
   nodes.bookingFilterBrand.innerHTML=`<option value="">All brands</option>${brandOptions}`
   nodes.bookingFilterBrand.value=currentFilterBrand
@@ -1288,7 +1301,8 @@ const renderFormOptions=()=>{
 }
 const fillBookingForm=(booking=null)=>{
   const m=meta(booking)
-  const brandCode=booking?.brand_code||shared.readConfig().brandCode||state.brands[0]?.code||''
+  // An old True Travel booking opens under Iventure, the brand that took it over.
+  const brandCode=booking?.brand_code&&!isRetiredBrand(booking.brand_code) ? booking.brand_code : defaultBrandCode()
   nodes.bookingBrand.value=brandCode
   syncReference({booking,brandCode,forceNew:!booking})
   nodes.bookingSource.value=booking?.source||'website'
@@ -1349,7 +1363,7 @@ const checkedNationalities=()=>Array.from(nodes.bookingNationality.querySelector
 const validateBookingForm=isEditing=>{
   const errors=[]
   if(!isEditing||nodes.bookingStatus.value==='provisional')return errors
-  if(!nodes.bookingBrand.value)errors.push('Select a brand (True Travel or Iventure).')
+  if(!nodes.bookingBrand.value)errors.push('Select a brand.')
   if(!nodes.bookingService.value)errors.push('Select a tour.')
   if(!nodes.bookingCustomerName.value.trim())errors.push('Guest name is required.')
   if(!nodes.bookingDate.value)errors.push('A tour date is required.')
@@ -1391,7 +1405,7 @@ const saveBooking=async()=>{
   const override=formOverride()
   const payload={
     reference:nodes.bookingReference.value.trim(),
-    brand_code:nodes.bookingBrand.value||shared.readConfig().brandCode||'true-travel',
+    brand_code:nodes.bookingBrand.value||defaultBrandCode(),
     source:nodes.bookingSource.value||'website',
     service_slug:nodes.bookingService.value,
     // A reservation being edited stays provisional until it is approved; new manual bookings are finalised.
@@ -1455,7 +1469,7 @@ const saveCruiseBooking=async()=>{
   if(!serviceSlug)throw new Error('No tours loaded — add a tour first.')
   const noteParts=[tourName,`PAX: ${pax}`,`Buses: ${buses} | Cars: ${cars}${paxPerCar>0 ? ` (${paxPerCar} PAX/car)` : ''}`,bookingType==='full_boat' ? `Boats: ${boats}` : '',time ? `Time: ${time}` : '',notes].filter(Boolean)
   await api('admin/bookings',{method:'POST',body:{
-    brand_code:shared.readConfig().brandCode||'true-travel',service_slug:serviceSlug,status:'finalised',payment_status:'invoiced',total_amount:0,preferred_date:date,
+    brand_code:defaultBrandCode(),service_slug:serviceSlug,status:'finalised',payment_status:'invoiced',total_amount:0,preferred_date:date,
     quantity:pax,adult_quantity:pax,child_quantity:0,infant_quantity:0,source:'admin',notes:noteParts.join('\n'),
     metadata:{cruise_liner:true,cruise_company:company,cruise_company_label:companyLabel,booking_type:bookingType,buses,cars,boats:bookingType==='full_boat' ? boats : 0,pax,pax_per_car:paxPerCar,time,type:typeLabel,display_name:tourName,pickup_time:time},
     customer:{full_name:`${companyLabel} Group`,email:'',phone:'',whatsapp:''}
@@ -1471,22 +1485,21 @@ const serviceBrands=service=>{
   return normalized.length ? normalized : ['true-travel','iventure']
 }
 const serviceVisibility=service=>{
-  const codes=serviceBrands(service)
-  const both=codes.includes('true-travel')&&codes.includes('iventure')
-  return `${service.is_active===false ? tag('inactive','Hidden') : tag('active','Active')} <span class="adm-muted">${both ? 'Both sites' : codes.map(brandName).join(', ')}</span>`
+  const sites=serviceBrands(service).filter(code=>!isRetiredBrand(code))
+  return `${service.is_active===false ? tag('inactive','Hidden') : tag('active','Active')} <span class="adm-muted">${sites.length ? sites.map(brandName).join(', ') : 'Not on Iventure'}</span>`
 }
 const filteredServices=()=>{
   const filter=lower(nodes.serviceFilterBrand.value)
   return state.services.filter(s=>{
     const codes=serviceBrands(s)
-    if(filter==='shared')return codes.includes('true-travel')&&codes.includes('iventure')
+    if(filter==='not-iventure')return !codes.includes('iventure')
     if(filter)return codes.includes(filter)
     return true
   }).sort((a,b)=>a.name.localeCompare(b.name))
 }
 const renderServices=()=>{
   const rows=filteredServices()
-  nodes.servicesSummary.textContent=`${state.services.filter(s=>s.is_active!==false).length} active tours · shared catalogue for True Travel and Iventure.`
+  nodes.servicesSummary.textContent=`${state.services.filter(s=>s.is_active!==false).length} active tours · the Iventure tour catalogue.`
   nodes.servicesTable.innerHTML=rows.map(s=>`<tr class="is-clickable" data-open-service="${attr(s.id)}">
     <td><strong>${esc(s.name)}</strong><span class="sub">${esc(s.duration_label||'')}${s.pricing_mode==='quote'||record(s.metadata).is_quote_only ? ' · quote only' : ''}</span></td>
     <td>${esc(label(String(s.category_slug||'').replace(/-/g,' ')))}</td>
@@ -1563,7 +1576,6 @@ const fillServiceForm=(service=null)=>{
   nodes.serviceSummary.value=service?.short_description||''
   nodes.serviceLearnMoreDescription.value=service?.full_description||service?.short_description||''
   renderServiceImages((service?.media_gallery||[]).map(i=>text(i?.url)).filter(Boolean))
-  nodes.serviceBrandTrueTravel.checked=codes.includes('true-travel')
   nodes.serviceBrandIventure.checked=codes.includes('iventure')
   nodes.serviceActive.checked=service?.is_active!==false
   nodes.deleteService.hidden=!service
@@ -1581,8 +1593,11 @@ const saveService=async()=>{
   if(!nodes.serviceName.value.trim())errors.push('Tour name is required.')
   if(!nodes.serviceSummary.value.trim())errors.push('A summary is required — it is shown on the booking site.')
   if(!nodes.serviceQuoteOnly.checked&&Number(nodes.servicePrice.value||0)<=0)errors.push('Enter a price, or tick "Quote request only".')
-  const brandCodes=[nodes.serviceBrandTrueTravel.checked ? 'true-travel' : '',nodes.serviceBrandIventure.checked ? 'iventure' : ''].filter(Boolean)
-  if(!brandCodes.length)errors.push('Select at least one brand.')
+  // A tour already on a closed brand's site keeps that listing until the site goes; a new tour never gets it.
+  const existingService=state.services.find(s=>String(s.id)===nodes.serviceId.value.trim())
+  const keptRetired=existingService ? serviceBrands(existingService).filter(isRetiredBrand) : []
+  const brandCodes=[...keptRetired,nodes.serviceBrandIventure.checked ? 'iventure' : ''].filter(Boolean)
+  if(!brandCodes.length)errors.push('Tick "Show this tour on Iventure", or untick "Tour is active" to hide it.')
   if(errors.length){ toast(errors.join(' '),'error'); return }
   const payload={
     id:nodes.serviceId.value.trim(),slug:nodes.serviceSlug.value.trim(),name:nodes.serviceName.value.trim(),category_slug:nodes.serviceCategory.value,
