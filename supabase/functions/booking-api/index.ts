@@ -5669,12 +5669,13 @@ const buildSiteAnalytics=async(brandCode:string,fromDate:string,toDate:string)=>
   const isLive=(booking:Json)=>!['cancelled','refunded'].includes(normalizeText(booking.status)) && !isTrashed(booking)
   const hasAnalytics=(booking:Json)=>Object.keys(normalizeJsonRecord(metaOf(booking).analytics)).length>0
   // An online booking is a direct one: either the guest sent it from a form on the site, or staff
-  // keyed it into SkyBook with the source "Websites" and no agent or reseller. Cruise liner groups
-  // and agent bookings are never direct.
+  // keyed it into SkyBook without an agent or reseller, whatever channel it came in on (website,
+  // WhatsApp, phone, SMS, email). Cruise liner groups and agent bookings are never direct.
+  const NOT_AN_AGENT=new Set(['','direct','none','no','n/a','na','-','—'])
   const isDirectSkybookBooking=(booking:Json)=>{
     const meta=metaOf(booking)
-    if(meta.cruise_liner||normalizeText(meta.agent))return false
-    return (normalizeText(booking.source)||normalizeText(meta.source))==='website'
+    if(meta.cruise_liner)return false
+    return NOT_AN_AGENT.has(normalizeText(meta.agent).toLowerCase())
   }
   // New site-form bookings say so in metadata.origin. Older ones are told apart by what only a site
   // form leaves behind: the visitor's analytics ids, the page it was sent from, or no sign of having
