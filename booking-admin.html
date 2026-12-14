@@ -334,11 +334,12 @@
       </section>
       <section class="rep-panel" data-report-panel="guides" hidden>
         <div class="rep-panel-head">
-          <div><h2>Guides &amp; skippers report</h2><p>Counted in <strong>trips</strong>. Bookings with the same guide or skipper on the same day and trip (AM or PM) share a car or boat and count as <strong>1</strong> trip. A combo with the name entered twice covers the AM and the PM trip. Cancelled and refunded bookings are excluded.</p></div>
+          <div><h2>Guides &amp; skippers report</h2><p>Counted in <strong>trips</strong>. Bookings with the same guide or skipper on the same day and trip (AM or PM) share a car or boat and count as <strong>1</strong> trip. A combo with the name entered twice covers the AM and the PM trip. A launch booked here counts as a skipper trip. Cancelled and refunded bookings are excluded.</p></div>
           <div class="rep-panel-actions">
             <label class="adm-field"><span>Person</span>
               <select id="guidesReportPerson"><option value="">Everyone</option></select>
             </label>
+            <button type="button" class="adm-btn small" id="bookLaunchButton">Book a launch</button>
             <button type="button" class="adm-btn ghost small" data-report-pdf="guides">Download PDF</button>
           </div>
         </div>
@@ -762,7 +763,7 @@
       status.classList.add('is-error')
     }
   </script>
-  <script src="assets/js/skybook-admin.js?v=20261127-origin" onerror="window.SkyBookAdminScriptLoadError&&window.SkyBookAdminScriptLoadError()"></script>
+  <script src="assets/js/skybook-admin.js?v=20261214-launches" onerror="window.SkyBookAdminScriptLoadError&&window.SkyBookAdminScriptLoadError()"></script>
   <script src="assets/js/skybook-support.js?v=20261007-support" defer></script>
 </body>
 </html>

@@ -53,7 +53,7 @@ const tag=(value,textLabel='')=>{
 const state={
   session:null,user:null,profile:null,
   activeTab:'dashboard',selectedBookingId:'',selectedServiceId:'',
-  brands:[],bookings:[],services:[],customers:[],payments:[],paymentTransactions:[],refunds:[],crewMembers:[],
+  brands:[],bookings:[],services:[],customers:[],payments:[],paymentTransactions:[],refunds:[],crewMembers:[],crewLaunches:[],
   officeInvoices:[],invoices:[],statusHistory:[],adminNotes:[],staffDirectory:[],adminUsers:[],
   bookingFormFields:[],permissionCatalog:shared.clone(shared.SKYBOOK_PERMISSION_CATALOG||[]),
   roleDefaults:shared.clone(shared.SKYBOOK_ROLE_DEFAULTS||{}),
@@ -114,7 +114,7 @@ const nodes={
   reportsPresets:$('reportsPresets'),reportsRangeFrom:$('reportsRangeFrom'),reportsRangeTo:$('reportsRangeTo'),reportsRangeSummary:$('reportsRangeSummary'),reportsBrand:$('reportsBrand'),reportsTabs:$('reportsTabs'),
   salesReportCards:$('salesReportCards'),salesReportBody:$('salesReportBody'),paymentReportCards:$('paymentReportCards'),paymentReportBody:$('paymentReportBody'),
   agentReportCards:$('agentReportCards'),agentReportBody:$('agentReportBody'),invoicedReportCards:$('invoicedReportCards'),invoicedReportBody:$('invoicedReportBody'),
-  guidesReportCards:$('guidesReportCards'),guidesReportBody:$('guidesReportBody'),guidesReportPerson:$('guidesReportPerson'),exportCsv:$('exportBookingsCsv'),
+  guidesReportCards:$('guidesReportCards'),guidesReportBody:$('guidesReportBody'),guidesReportPerson:$('guidesReportPerson'),bookLaunch:$('bookLaunchButton'),exportCsv:$('exportBookingsCsv'),
   // workflow modal
   workflowModal:$('workflowModal'),workflowTitle:$('workflowModalTitle'),workflowDescription:$('workflowModalDescription'),workflowForm:$('workflowModalForm'),
   workflowFields:$('workflowModalFields'),workflowSubmit:$('workflowModalSubmit'),
@@ -279,6 +279,7 @@ const loadData=async()=>{
   state.payments=payload.payments||[]
   state.paymentTransactions=payload.payment_transactions||[]
   state.crewMembers=payload.crew_members||[]
+  state.crewLaunches=payload.crew_launches||[]
   state.refunds=payload.refunds||[]
   state.invoices=payload.invoices||[]
   state.officeInvoices=payload.office_invoices||[]
@@ -1638,7 +1639,7 @@ const renderUsers=()=>{
 // dropdown; their name stays on past bookings and in the reports.
 const renderCrewManage=()=>{
   if(!nodes.crewManage)return
-  const history=crewReport(state.bookings.filter(b=>!isTrashed(b)&&!isCancelledFinancial(b)))
+  const history=crewReport(state.bookings.filter(b=>!isTrashed(b)&&!isCancelledFinancial(b)),state.crewLaunches)
   const usage=new Map([...history.guides,...history.skippers].map(r=>[`${r.role}|${r.key}`,r]))
   const column=role=>{
     const word=role==='skipper' ? 'skipper' : 'guide'
@@ -1750,25 +1751,32 @@ const CREW_ROLES=[{role:'guide',label:'Guide',names:guideNames},{role:'skipper',
 const tourOf=b=>b.service_name||meta(b).display_name||'Tour'
 const serviceOf=b=>state.services.find(s=>(b?.service_id&&s.id===b.service_id)||(b?.service_slug&&s.slug===b.service_slug))
 // Which trip of the day a booking is for this role: the tour's own setting (combos where the guide or
-// skipper does one part), else the time of the booking's departure, else AM / PM in its label.
-// '' when it cannot be told — the booking then counts as a trip of its own.
+// skipper does one part), else the time of the booking's departure, else AM / PM in its label, else
+// the tour's only departure time when it has just one (the boat cruise only sails in the morning).
+// '' when it cannot be told — the booking then joins that person's other trip that day.
+const hourSlot=time=>{ const hour=String(time||'').match(/^(\d{1,2}):\d{2}/); return hour ? (Number(hour[1])<12 ? 'am' : 'pm') : '' }
 const tripSlot=(b,role)=>{
   const service=serviceOf(b)
   const set=lower(record(record(service?.metadata).crew_slots)[role])
   if(set==='am'||set==='pm')return set
   const label=text(meta(b).departure_label)
-  const departure=label ? (Array.isArray(service?.departure_times) ? service.departure_times : []).find(t=>lower(t.label)===lower(label)) : null
-  const hour=String(departure?.time||meta(b).pickup_time||'').match(/^(\d{1,2}):\d{2}/)
-  if(hour)return Number(hour[1])<12 ? 'am' : 'pm'
+  const departures=(Array.isArray(service?.departure_times) ? service.departure_times : []).filter(t=>hourSlot(t?.time))
+  const departure=label ? departures.find(t=>lower(t.label)===lower(label)) : null
+  const fromTime=hourSlot(departure?.time||meta(b).pickup_time)
+  if(fromTime)return fromTime
   if(/\bam\b|morning/i.test(label))return 'am'
   if(/\bpm\b|afternoon|evening|sunset/i.test(label))return 'pm'
+  if(departures.length===1)return hourSlot(departures[0].time)
   return ''
 }
 const SLOT_ORDER={am:0,pm:1}
 const slotLabel=slot=>slot==='am' ? 'AM' : slot==='pm' ? 'PM' : slot.startsWith('extra') ? 'Extra trip' : slot.startsWith('cars') ? CAR_AND_GUIDES : 'Departure not set'
 // Trips in a list: a Car and Guides line counts each of its cars.
 const tripCount=trips=>trips.reduce((n,t)=>n+(t.units||1),0)
-const crewReport=bookings=>{
+// A launch booked on the Guides report: a guide running their own launch (a small boat) on a day's AM
+// or PM trip. It is not tied to a booking and counts as a skipper trip for that person.
+const launchSlot=l=>lower(l?.trip_slot)==='pm' ? 'pm' : 'am'
+const crewReport=(bookings,launches=[])=>{
   const entries=[]
   bookings.forEach(b=>CREW_ROLES.forEach(({role,names})=>{
     const byPerson=new Map()
@@ -1781,27 +1789,36 @@ const crewReport=bookings=>{
     })
     entries.push(...byPerson.values())
   }))
+  const launchRows=launches.filter(l=>text(l?.person_name)&&dateKey(l?.trip_date)).map(l=>({launch:l,role:'skipper',key:personKey(l.person_name),name:text(l.person_name),day:dateKey(l.trip_date),slot:launchSlot(l)}))
   // Each person is shown under the spelling used most often.
   const spellings=new Map()
-  entries.forEach(e=>{ const s=spellings.get(e.key)||new Map(); s.set(e.name,(s.get(e.name)||0)+e.count); spellings.set(e.key,s) })
+  ;[...entries,...launchRows.map(l=>({...l,count:1}))].forEach(e=>{ const s=spellings.get(e.key)||new Map(); s.set(e.name,(s.get(e.name)||0)+e.count); spellings.set(e.key,s) })
   const nameOf=key=>[...(spellings.get(key)||[])].sort((a,b)=>b[1]-a[1])[0]?.[0]||key
-  // One trip per person, role, day and AM / PM. A name entered twice fills both. A booking whose trip
-  // cannot be told (no departure) joins that person's trip that day — the AM one if there is one — and
-  // when they have no other trip that day, all such bookings share one trip. Car and Guides is one line
-  // per booking that counts every car (units), never shared with another booking.
+  // One trip per person, role, day and AM / PM. A name entered twice fills both, and a launch fills its
+  // own trip. A booking whose trip cannot be told (no departure) joins that person's trip that day —
+  // the AM one if there is one — and when they have no other trip that day, all such bookings share
+  // one trip. Car and Guides is one line per booking that counts every car (units), never shared.
+  const dayKey=(role,key,day)=>`${role}|${key}|${day}`
   const placedSlots=new Map()
+  const place=(k,slot)=>{ const set=placedSlots.get(k)||new Set(); set.add(slot); placedSlots.set(k,set) }
   entries.forEach(e=>{
     if(e.units)return
-    const k=`${e.role}|${e.key}|${dateKey(e.booking.preferred_date)}`
-    const set=placedSlots.get(k)||new Set()
-    if(e.count>1){ set.add('am'); set.add('pm') } else if(e.slot)set.add(e.slot)
-    placedSlots.set(k,set)
+    const k=dayKey(e.role,e.key,dateKey(e.booking.preferred_date))
+    if(e.count>1){ place(k,'am'); place(k,'pm') } else if(e.slot)place(k,e.slot)
   })
+  launchRows.forEach(l=>place(dayKey(l.role,l.key,l.day),l.slot))
   const unplacedSlot=e=>{
-    const set=placedSlots.get(`${e.role}|${e.key}|${dateKey(e.booking.preferred_date)}`)||new Set()
+    const day=dateKey(e.booking.preferred_date)
+    if(!day)return `own:${e.booking.id}`
+    const set=placedSlots.get(dayKey(e.role,e.key,day))||new Set()
     return set.has('am') ? 'am' : set.has('pm') ? 'pm' : 'tbc'
   }
   const tripMap=new Map()
+  const tripFor=(role,key,day,slot,units=1)=>{
+    const id=`${dayKey(role,key,day)}|${slot}`
+    if(!tripMap.has(id))tripMap.set(id,{id,role,key,day,slot,bookings:[],launches:[],units})
+    return tripMap.get(id)
+  }
   entries.forEach(e=>{
     const day=dateKey(e.booking.preferred_date)
     const slots=e.units
@@ -1810,17 +1827,16 @@ const crewReport=bookings=>{
         ? ['am','pm',...Array.from({length:e.count-2},(_,i)=>`extra${i+1}:${e.booking.id}`)]
         : [e.slot||unplacedSlot(e)]
     slots.forEach(slot=>{
-      const id=`${e.role}|${e.key}|${day}|${slot}`
-      const trip=tripMap.get(id)||{id,role:e.role,key:e.key,day,slot,bookings:[],units:e.units ? e.count : 1}
+      const trip=tripFor(e.role,e.key,day,slot,e.units ? e.count : 1)
       if(!trip.bookings.includes(e.booking))trip.bookings.push(e.booking)
-      tripMap.set(id,trip)
     })
   })
+  launchRows.forEach(l=>tripFor(l.role,l.key,l.day,l.slot).launches.push(l.launch))
   const trips=[...tripMap.values()].sort((a,b)=>a.day.localeCompare(b.day)||(SLOT_ORDER[a.slot]??2)-(SLOT_ORDER[b.slot]??2))
   const people=role=>{
     const rows=new Map()
-    const row=key=>{ if(!rows.has(key))rows.set(key,{key,name:nameOf(key),role,trips:0,shared:0,bookings:new Set(),combos:0,days:new Set(),guests:0,tours:new Map(),last:''}); return rows.get(key) }
-    trips.filter(t=>t.role===role).forEach(t=>{ const r=row(t.key); r.trips+=t.units; if(t.bookings.length>1)r.shared+=1; if(t.day){ r.days.add(t.day); if(t.day>r.last)r.last=t.day } })
+    const row=key=>{ if(!rows.has(key))rows.set(key,{key,name:nameOf(key),role,trips:0,shared:0,bookings:new Set(),combos:0,launches:0,days:new Set(),guests:0,tours:new Map(),last:''}); return rows.get(key) }
+    trips.filter(t=>t.role===role).forEach(t=>{ const r=row(t.key); r.trips+=t.units; r.launches+=t.launches.length; if(t.bookings.length>1)r.shared+=1; if(t.day){ r.days.add(t.day); if(t.day>r.last)r.last=t.day } })
     entries.filter(e=>e.role===role).forEach(e=>{
       const r=row(e.key)
       if(e.count>1&&!e.units)r.combos+=1
@@ -1831,18 +1847,22 @@ const crewReport=bookings=>{
     return [...rows.values()].map(r=>({...r,bookings:r.bookings.size,days:r.days.size,tours:[...r.tours].sort((a,b)=>b[1]-a[1])})).sort((a,b)=>b.trips-a.trips||a.name.localeCompare(b.name))
   }
   const bookingsWith=role=>new Set(entries.filter(e=>e.role===role).map(e=>e.booking.id)).size
-  // Bookings without a departure on a day that person also had an AM or PM trip: they were added to
-  // that trip, and are listed so the departure can be checked.
-  const hadPlacedTrip=e=>(placedSlots.get(`${e.role}|${e.key}|${dateKey(e.booking.preferred_date)}`)||new Set()).size>0
+  // How many bookings and launches each person had on each day: a booking without a departure is only
+  // worth checking when there was something else that day it could have been separate from.
+  const busyThatDay=new Map()
+  const busy=k=>busyThatDay.set(k,(busyThatDay.get(k)||0)+1)
+  entries.forEach(e=>busy(dayKey(e.role,e.key,dateKey(e.booking.preferred_date))))
+  launchRows.forEach(l=>busy(dayKey(l.role,l.key,l.day)))
   return {
     entries,trips,nameOf,guides:people('guide'),skippers:people('skipper'),
     guideTrips:tripCount(trips.filter(t=>t.role==='guide')),skipperTrips:tripCount(trips.filter(t=>t.role==='skipper')),
     guideBookings:bookingsWith('guide'),skipperBookings:bookingsWith('skipper'),
     sharedTrips:trips.filter(t=>t.bookings.length>1).length,
     combos:entries.filter(e=>e.count>1&&!e.units).length,
-    // Bookings whose trip cannot be told (no departure) while the person had another trip that day:
-    // they were added to that trip, which may not be the one they were on.
-    unplaced:[...new Set(entries.filter(e=>!e.units&&e.count===1&&!e.slot&&hadPlacedTrip(e)).map(e=>e.booking))]
+    launches:launchRows.map(l=>l.launch).sort((a,b)=>dateKey(a.trip_date).localeCompare(dateKey(b.trip_date))||(SLOT_ORDER[launchSlot(a)]-SLOT_ORDER[launchSlot(b)])||text(a.person_name).localeCompare(text(b.person_name))),
+    // Bookings whose trip cannot be told (no departure) while the person had something else that day:
+    // they were put on that person's other trip, which may not be the one they were on.
+    unplaced:[...new Set(entries.filter(e=>!e.units&&e.count===1&&!e.slot&&(busyThatDay.get(dayKey(e.role,e.key,dateKey(e.booking.preferred_date)))||0)>1).map(e=>e.booking))]
   }
 }
 // Columns for a date range: days for up to a month, weeks up to four months, months beyond.
@@ -2077,24 +2097,31 @@ const renderReports=()=>{
     ${repCard('Invoiced bookings',`<div class="table-wrap"><table><thead><tr><th>Date</th><th>Reference</th><th>Bill to</th><th>Guest / group</th><th>Tour</th><th>Pax</th><th>Buses</th></tr></thead><tbody>${invoicedSorted.map(b=>`<tr><td>${esc(fmtDate(b.preferred_date))}</td><td>${esc(b.reference||'')}</td><td><strong>${esc(billTo(b))}</strong>${text(meta(b).agent)&&text(meta(b).agent)!==billTo(b) ? `<span class="table-subline">Agent: ${esc(meta(b).agent)}</span>` : ''}</td><td>${esc(b.customer_name||'Guest')}</td><td>${esc(b.service_name||meta(b).display_name||'—')}</td><td>${paxOf(b)}</td><td>${esc(String(meta(b).buses ?? '—'))}</td></tr>`).join('')||emptyRow(7,'No invoiced bookings in this range.')}</tbody></table></div>`)}`
 
   // ── 5. Guides & skippers ──
-  renderCrewReport({finance,prevFinance,range,allBookings:scoped(state.bookings)})
+  renderCrewReport({finance,prevFinance,range,prev,allBookings:scoped(state.bookings)})
 }
 
 /* Guides & skippers report: everyone at a glance, or one person's statement (the Person filter). */
 const plural=(n,word)=>`${n} ${word}${n===1?'':'s'}`
 const byTourDate=(a,b)=>dateKey(a.preferred_date).localeCompare(dateKey(b.preferred_date))||String(a.reference||'').localeCompare(String(b.reference||''))
 const topTours=tours=>tours.slice(0,2).map(([tour,n])=>`${tour} (${n})`).join(', ')+(tours.length>2 ? ` +${tours.length-2} more` : '')
-const crewTable=(rows,roleLabel)=>{
+const crewTable=(rows,roleLabel,{launches=false}={})=>{
   if(!rows.length)return `<p class="viz-empty">No ${lower(roleLabel)} names in this range.</p>`
   const total=key=>rows.reduce((t,r)=>t+r[key],0)
-  return `<div class="table-wrap"><table><thead><tr><th>${esc(roleLabel)}</th><th class="num">Trips</th><th class="num">Bookings</th><th class="num">Combos</th><th class="num">Days</th><th class="num">Guests</th><th>Main tours</th><th>Last trip</th></tr></thead>
-    <tbody>${rows.map(r=>`<tr><td><button type="button" class="adm-link-btn" data-crew-person="${attr(r.key)}" title="Show the statement for ${attr(r.name)}">${esc(r.name)}</button></td><td class="num"><strong>${r.trips}</strong></td><td class="num">${r.bookings}</td><td class="num">${r.combos||'—'}</td><td class="num">${r.days}</td><td class="num">${r.guests}</td><td>${esc(topTours(r.tours))}</td><td>${r.last ? esc(fmtDate(r.last)) : '—'}</td></tr>`).join('')}</tbody>
-    <tfoot><tr><td>Total</td><td class="num">${total('trips')}</td><td class="num">${total('bookings')}</td><td class="num">${total('combos')}</td><td colspan="4"></td></tr></tfoot></table></div>`
+  return `<div class="table-wrap"><table><thead><tr><th>${esc(roleLabel)}</th><th class="num">Trips</th><th class="num">Bookings</th>${launches ? '<th class="num">Launches</th>' : ''}<th class="num">Combos</th><th class="num">Days</th><th class="num">Guests</th><th>Main tours</th><th>Last trip</th></tr></thead>
+    <tbody>${rows.map(r=>`<tr><td><button type="button" class="adm-link-btn" data-crew-person="${attr(r.key)}" title="Show the statement for ${attr(r.name)}">${esc(r.name)}</button></td><td class="num"><strong>${r.trips}</strong></td><td class="num">${r.bookings}</td>${launches ? `<td class="num">${r.launches||'—'}</td>` : ''}<td class="num">${r.combos||'—'}</td><td class="num">${r.days}</td><td class="num">${r.guests}</td><td>${esc(topTours(r.tours))}</td><td>${r.last ? esc(fmtDate(r.last)) : '—'}</td></tr>`).join('')}</tbody>
+    <tfoot><tr><td>Total</td><td class="num">${total('trips')}</td><td class="num">${total('bookings')}</td>${launches ? `<td class="num">${total('launches')}</td>` : ''}<td class="num">${total('combos')}</td><td colspan="4"></td></tr></tfoot></table></div>`
 }
+const launchWord=n=>`${n} launch${n===1 ? '' : 'es'}`
+// The launches in a range, each with a Remove button (left out of the PDF).
+const launchSlotLabel=l=>launchSlot(l)==='pm' ? 'PM' : 'AM'
+const launchRemoveButton=l=>`<button type="button" class="adm-link-btn" data-launch-remove="${attr(l.id)}" data-pdf-skip>Remove</button>`
+const launchesTable=(launches,nameOf)=>`<div class="table-wrap"><table><thead><tr><th>Date</th><th>Trip</th><th>Skipper</th><th>Note</th><th data-pdf-skip></th></tr></thead><tbody>${launches.map(l=>`<tr><td>${esc(fmtDate(l.trip_date))}</td><td>${launchSlotLabel(l)}</td><td>${esc(nameOf(personKey(l.person_name))||l.person_name)}</td><td>${esc(text(l.note)||'—')}</td><td class="num" data-pdf-skip>${launchRemoveButton(l)}</td></tr>`).join('')}</tbody></table></div>`
 const bookingsTable=rows=>`<div class="table-wrap"><table><thead><tr><th>Date</th><th>Reference</th><th>Tour</th><th>Guest</th><th>Guide(s)</th><th>Skipper(s)</th></tr></thead><tbody>${rows.slice(0,25).map(b=>`<tr><td>${esc(fmtDate(b.preferred_date))}</td><td>${rowLink(b)}</td><td>${esc(tourOf(b))}</td><td>${esc(b.customer_name||'Guest')}</td><td>${esc(crewList(guideCrew(b))||'—')}</td><td>${esc(crewList(skipperNames(b))||'—')}</td></tr>`).join('')}</tbody></table>${rows.length>25 ? `<p class="field-hint">Showing 25 of ${rows.length}.</p>` : ''}</div>`
-const renderCrewReport=({finance,prevFinance,range,allBookings})=>{
-  const crew=crewReport(finance)
-  const prevCrew=prevFinance ? crewReport(prevFinance) : null
+// Launches are crew work, not a brand's sale, so they count under every brand filter.
+const launchesIn=range=>range ? state.crewLaunches.filter(l=>inRange({preferred_date:l.trip_date},range)) : []
+const renderCrewReport=({finance,prevFinance,range,prev,allBookings})=>{
+  const crew=crewReport(finance,launchesIn(range))
+  const prevCrew=prevFinance ? crewReport(prevFinance,launchesIn(prev)) : null
   // Everyone with bookings in the range; a chosen person stays listed even when the range has none for them.
   const people=new Map()
   ;[...crew.guides,...crew.skippers].forEach(r=>{ if(!people.has(r.key))people.set(r.key,r.name) })
@@ -2113,27 +2140,28 @@ const renderCrewReport=({finance,prevFinance,range,allBookings})=>{
   const unplaced=[...crew.unplaced].sort(byTourDate)
   nodes.guidesReportCards.innerHTML=[
     statTile({label:'Guide trips',value:String(crew.guideTrips),current:crew.guideTrips,previous:prevCrew ? prevCrew.guideTrips : null,hint:`${plural(crew.guides.length,'guide')} · ${plural(crew.guideBookings,'booking')}`}),
-    statTile({label:'Skipper trips',value:String(crew.skipperTrips),current:crew.skipperTrips,previous:prevCrew ? prevCrew.skipperTrips : null,hint:`${plural(crew.skippers.length,'skipper')} · ${plural(crew.skipperBookings,'booking')}`}),
+    statTile({label:'Skipper trips',value:String(crew.skipperTrips),current:crew.skipperTrips,previous:prevCrew ? prevCrew.skipperTrips : null,hint:`${plural(crew.skippers.length,'skipper')} · ${plural(crew.skipperBookings,'booking')}${crew.launches.length ? ` · ${launchWord(crew.launches.length)}` : ''}`}),
     statTile({label:'Shared trips',value:String(crew.sharedTrips),current:crew.sharedTrips,previous:prevCrew ? prevCrew.sharedTrips : null,hint:'More than one booking in the same car or boat'}),
     statTile({label:'Combos',value:String(crew.combos),current:crew.combos,previous:prevCrew ? prevCrew.combos : null,hint:'Name entered twice — counts the AM and PM trips'}),
     statTile({label:'Bookings with names',value:`${crewed.length} / ${finance.length}`,hint:missing.length ? `${plural(missing.length,'past booking')} without a guide or skipper` : 'Every past booking has a guide or skipper'})
   ].join('')
-  const perPerson=rows=>rows.map(r=>({label:r.name,value:r.trips,extra:[plural(r.bookings,'booking'),`${plural(r.days,'day')} worked`].concat(r.combos ? [plural(r.combos,'combo')] : [])}))
+  const perPerson=rows=>rows.map(r=>({label:r.name,value:r.trips,extra:[plural(r.bookings,'booking'),`${plural(r.days,'day')} worked`].concat(r.combos ? [plural(r.combos,'combo')] : [],r.launches ? [launchWord(r.launches)] : [])}))
   const guideTime=crewOverTime(crew.trips.filter(t=>t.role==='guide'),range)
   const skipperTime=crewOverTime(crew.trips.filter(t=>t.role==='skipper'),range)
   const logRows=[...crewed].sort(byTourDate)
-  nodes.guidesReportBody.innerHTML=crew.entries.length ? `
+  nodes.guidesReportBody.innerHTML=crew.entries.length||crew.launches.length ? `
     <div class="rep-grid">
       ${repCard('Trips per guide',hbarChart(perPerson(crew.guides),{max:12}),{sub:'Bookings on the same day and trip share a car and count once. Car and Guides counts every car.'})}
-      ${repCard('Trips per skipper',hbarChart(perPerson(crew.skippers),{max:12}),{sub:'Bookings on the same day and trip share a boat and count once'})}
+      ${repCard('Trips per skipper',hbarChart(perPerson(crew.skippers),{max:12}),{sub:'Bookings on the same day and trip share a boat and count once. A launch counts as a skipper trip.'})}
     </div>
     <div class="rep-grid">
       ${repCard(`Guide trips per ${guideTime.unit}`,columnChart(guideTime.points,{integer:true}))}
       ${repCard(`Skipper trips per ${skipperTime.unit}`,columnChart(skipperTime.points,{integer:true}))}
     </div>
     ${repCard('Guides',crewTable(crew.guides,'Guide'),{sub:'Select a name to see that person’s trips'})}
-    ${repCard('Skippers',crewTable(crew.skippers,'Skipper'),{sub:'Select a name to see that person’s trips'})}
-    ${unplaced.length ? repCard('No departure time',bookingsTable(unplaced),{sub:'These bookings have no AM or PM departure, so they were added to the guide or skipper’s other trip that day (the AM one if there was one). Set the departure on the booking if it was a different trip.'}) : ''}
+    ${repCard('Skippers',crewTable(crew.skippers,'Skipper',{launches:crew.launches.length>0}),{sub:'Select a name to see that person’s trips. Launches booked on this report count as skipper trips.'})}
+    ${crew.launches.length ? repCard('Launches',launchesTable(crew.launches,crew.nameOf),{sub:'Launches booked on this report. Each counts as a skipper trip for that person on that day and trip (AM or PM), shared with any booking they skippered on the same trip.'}) : ''}
+    ${unplaced.length ? repCard('No departure time',bookingsTable(unplaced),{sub:'These bookings have no AM or PM departure, so each was counted on the same trip as that person’s other bookings or launch that day (the AM one if there was one). Set the departure on the booking if it was a separate trip.'}) : ''}
     ${missing.length ? repCard('No guide or skipper recorded',bookingsTable(missing),{sub:'Past bookings in this range with no names. Add them so the trip counts for the right person.'}) : ''}
     ${repCard('Booking log',`<details class="rep-log"><summary>Show all ${plural(logRows.length,'booking')}</summary><div class="table-wrap"><table><thead><tr><th>Date</th><th>Departure</th><th>Reference</th><th>Tour</th><th>Guest</th><th class="num">Pax</th><th>Guide(s)</th><th>Skipper(s)</th></tr></thead><tbody>${logRows.map(b=>`<tr><td>${esc(fmtDate(b.preferred_date))}</td><td>${esc(text(meta(b).departure_label)||'—')}</td><td>${rowLink(b)}</td><td>${esc(tourOf(b))}</td><td>${esc(b.customer_name||'Guest')}</td><td class="num">${paxOf(b)}</td><td>${esc(crewList(guideCrew(b))||'—')}</td><td>${esc(crewList(skipperNames(b))||'—')}</td></tr>`).join('')}</tbody></table></div></details>`,{sub:'Every booking in this range with a guide or skipper, by tour date. Choose a person above for their trips.'})}` : repCard('Guides & skippers',`<p class="viz-empty">${esc(empty)}</p>`)
 }
@@ -2147,10 +2175,12 @@ const renderCrewStatement=({crew,prevCrew,range,key,name})=>{
   const days=new Set(mine.map(t=>t.day).filter(Boolean)).size
   const guests=bookings.reduce((t,b)=>t+paxOf(b),0)
   const combos=entries.filter(e=>e.count>1&&!e.units).length
+  const launchCount=mine.reduce((n,t)=>n+t.launches.length,0)
   nodes.guidesReportCards.innerHTML=[
     statTile({label:`${name} — trips`,value:String(total),current:total,previous:prevMine ? tripCount(prevMine) : null,hint:`${plural(bookings.length,'booking')} · ${plural(mine.filter(t=>t.bookings.length>1).length,'shared trip')}`}),
     ...(asGuide&&asSkipper ? [statTile({label:'As guide',value:String(asGuide)}),statTile({label:'As skipper',value:String(asSkipper)})] : []),
     statTile({label:'Combos',value:String(combos),hint:'Name entered twice — AM and PM trips'}),
+    ...(launchCount ? [statTile({label:'Launches',value:String(launchCount),hint:'Counted as skipper trips'})] : []),
     statTile({label:'Days worked',value:String(days)}),
     statTile({label:'Guests',value:String(guests)})
   ].join('')
@@ -2160,8 +2190,9 @@ const renderCrewStatement=({crew,prevCrew,range,key,name})=>{
   bookings.forEach(b=>tours.set(tourOf(b),(tours.get(tourOf(b))||0)+1))
   const roleLabel=role=>CREW_ROLES.find(r=>r.role===role)?.label||label(role)
   const combo=new Set(entries.filter(e=>e.count>1&&!e.units).map(e=>`${e.role}|${e.booking.id}`))
-  const tripRow=t=>`<tr><td>${t.day ? esc(fmtDate(t.day)) : '<em>No date</em>'}</td><td><strong>${esc(slotLabel(t.slot))}</strong>${t.slot.startsWith('own') ? '<span class="table-subline">no departure time</span>' : t.slot.startsWith('cars') ? `<span class="table-subline">${plural(t.units,'car')}, each with a guide</span>` : ''}</td><td>${esc(roleLabel(t.role))}</td>
-    <td>${t.bookings.map(b=>`<div>${rowLink(b)} · ${esc(tourOf(b))} · ${esc(b.customer_name||'Guest')} (${paxOf(b)})${combo.has(`${t.role}|${b.id}`) ? ' <span class="table-subline">combo — AM and PM</span>' : ''}</div>`).join('')}</td>
+  const undeparted=new Set(entries.filter(e=>!e.units&&e.count===1&&!e.slot).map(e=>`${e.role}|${e.booking.id}`))
+  const tripRow=t=>`<tr><td>${t.day ? esc(fmtDate(t.day)) : '<em>No date</em>'}</td><td><strong>${esc(slotLabel(t.slot))}</strong>${t.slot.startsWith('own')||t.slot==='tbc' ? '<span class="table-subline">no departure time</span>' : t.slot.startsWith('cars') ? `<span class="table-subline">${plural(t.units,'car')}, each with a guide</span>` : ''}</td><td>${esc(roleLabel(t.role))}</td>
+    <td>${t.launches.map(l=>`<div><strong>Launch</strong>${text(l.note) ? ` · ${esc(l.note)}` : ''} <span data-pdf-skip>· ${launchRemoveButton(l)}</span></div>`).join('')}${t.bookings.map(b=>`<div>${rowLink(b)} · ${esc(tourOf(b))} · ${esc(b.customer_name||'Guest')} (${paxOf(b)})${combo.has(`${t.role}|${b.id}`) ? ' <span class="table-subline">combo — AM and PM</span>' : ''}${undeparted.has(`${t.role}|${b.id}`)&&t.slot!=='tbc' ? ' <span class="table-subline">no departure time — counted on this trip</span>' : ''}</div>`).join('')}</td>
     <td class="num">${t.bookings.reduce((n,b)=>n+paxOf(b),0)}</td><td class="num"><strong>${t.units||1}</strong></td></tr>`
   nodes.guidesReportBody.innerHTML=`
     <div class="rep-grid">
@@ -2170,7 +2201,7 @@ const renderCrewStatement=({crew,prevCrew,range,key,name})=>{
     </div>
     ${repCard(`Trips — ${name}`,`<div class="table-wrap"><table><thead><tr><th>Date</th><th>Trip</th><th>Role</th><th>Bookings on this trip</th><th class="num">Guests</th><th class="num">Counts</th></tr></thead>
       <tbody>${mine.map(tripRow).join('')}</tbody>
-      <tfoot><tr><td colspan="5">Total trips</td><td class="num">${total}</td></tr></tfoot></table></div>`,{sub:'Each row is one trip. Bookings that shared the car or boat are listed together.'})}`
+      <tfoot><tr><td colspan="5">Total trips</td><td class="num">${total}</td></tr></tfoot></table></div>`,{sub:'Each row is one trip. Bookings that shared the car or boat, and a launch on the same trip, are listed together.'})}`
 }
 
 /* PDF export: the on-screen report markup rendered through html2pdf in a hidden iframe. */
@@ -2228,6 +2259,7 @@ const downloadReportPdf=key=>{
   // The full booking log stays on screen; the PDF keeps to the summary (each person's statement lists every booking).
   const body=nodes[config.body].cloneNode(true)
   body.querySelectorAll('.rep-log').forEach(el=>el.closest('.rep-card')?.remove())
+  body.querySelectorAll('[data-pdf-skip]').forEach(el=>el.remove())
   renderPdf(title,`<header><span class="pill">SkyBook</span><h1>${esc(title)}</h1><small>${esc(brand ? brandName(brand) : 'All brands')} · generated ${esc(fmtDateTime(new Date().toISOString()))}</small></header><div class="stat-row">${nodes[config.cards].innerHTML}</div><section>${body.innerHTML}</section><div class="foot">SkyBook — Tour operations &amp; bookings</div>`,`skybook-${key}${slug}-report-${todayKey()}.pdf`)
 }
 const exportBookingsCsv=()=>{
@@ -2659,11 +2691,59 @@ nodes.reportsBrand.addEventListener('change',renderReports)
 const showCrewPerson=(key,name='')=>{ state.guidesPerson=key; state.guidesPersonName=name; renderReports() }
 nodes.guidesReportPerson.addEventListener('change',()=>showCrewPerson(nodes.guidesReportPerson.value,text(nodes.guidesReportPerson.selectedOptions[0]?.textContent)))
 nodes.guidesReportBody.addEventListener('click',event=>{
+  const remove=event.target.closest('[data-launch-remove]')
+  if(remove)return removeLaunch(remove.dataset.launchRemove)
   const btn=event.target.closest('[data-crew-person]')
   if(!btn)return
   showCrewPerson(btn.dataset.crewPerson,text(btn.textContent))
   nodes.guidesReportPerson.closest('.rep-panel')?.scrollIntoView({behavior:'smooth',block:'start'})
 })
+// A launch: a guide running their own launch on a day's AM or PM trip, booked straight on the report.
+// It counts as a skipper trip for that person.
+const launchPeople=()=>{
+  const names=new Map()
+  state.crewMembers.filter(c=>c.is_active!==false&&text(c.name)).forEach(c=>{ if(!names.has(personKey(c.name)))names.set(personKey(c.name),text(c.name)) })
+  return [...names.values()].sort((a,b)=>a.localeCompare(b))
+}
+const openLaunchForm=()=>{
+  const people=launchPeople()
+  const chosen=state.guidesPerson ? people.find(n=>personKey(n)===state.guidesPerson)||'' : ''
+  openWorkflow({
+    title:'Book a launch',
+    description:'A guide running their own launch. It counts as a skipper trip for them on that day and trip.',
+    submitLabel:'Book launch',
+    fields:[
+      {name:'person_name',label:'Who ran the launch',type:'select',required:true,value:chosen,options:[{value:'',label:people.length ? 'Choose a person…' : 'Add guides or skippers on the Users page first'},...people.map(n=>({value:n,label:n}))],helper:'Anyone on the guide or skipper list.'},
+      {name:'trip_date',label:'Date',type:'date',required:true,value:todayKey()},
+      {name:'trip_slot',label:'Trip',type:'select',required:true,value:'am',options:[{value:'am',label:'AM'},{value:'pm',label:'PM'}]},
+      {name:'note',label:'Note (optional)',type:'textarea',rows:2,placeholder:'For example the group or booking it carried'}
+    ],
+    onSubmit:async values=>{
+      const result=await api('admin/crew-launches',{method:'POST',body:{person_name:values.person_name,trip_date:values.trip_date,trip_slot:values.trip_slot,note:values.note}})
+      const launch=result?.launch
+      if(!launch?.id)throw new Error('The launch could not be booked.')
+      state.crewLaunches=[...state.crewLaunches.filter(l=>l.id!==launch.id),launch]
+      renderReports(); renderCrewManage()
+      notify(`Launch booked for ${launch.person_name} — ${fmtDate(launch.trip_date)} ${launchSlotLabel(launch)}.`)
+    }
+  })
+}
+const removeLaunch=id=>{
+  const launch=state.crewLaunches.find(l=>String(l.id)===String(id))
+  if(!launch)return
+  openWorkflow({
+    title:'Remove launch',
+    description:`${launch.person_name} — ${fmtDate(launch.trip_date)} ${launchSlotLabel(launch)}. The skipper trip comes off the report.`,
+    submitLabel:'Remove launch',danger:true,fields:[],
+    onSubmit:async()=>{
+      await api(`admin/crew-launches/${encodeURIComponent(launch.id)}`,{method:'DELETE'})
+      state.crewLaunches=state.crewLaunches.filter(l=>l.id!==launch.id)
+      renderReports(); renderCrewManage()
+      notify('Launch removed.')
+    }
+  })
+}
+nodes.bookLaunch?.addEventListener('click',openLaunchForm)
 nodes.reportsTabs.addEventListener('click',event=>{
   const btn=event.target.closest('[data-report-tab]')
   if(!btn)return

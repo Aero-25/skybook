@@ -3386,6 +3386,35 @@ const updateCrewMember=async(id:string,payload:Json)=>{
   return { success:true, crew_member:data }
 }
 
+// A launch booked on the Guides report: a guide running their own launch on a day's AM or PM trip. It
+// counts as a skipper trip for that person and is not tied to a booking. One per person, day and trip.
+const saveCrewLaunch=async(payload:Json,userId:string)=>{
+  const personName=normalizeText(payload.person_name).replace(/\s+/g,' ')
+  const tripDate=normalizeText(payload.trip_date)
+  const tripSlot=normalizeText(payload.trip_slot).toLowerCase()
+  const note=normalizeText(payload.note).slice(0,500)
+  if(!personName)throw new Error('Choose who ran the launch.')
+  if(personName.length>80)throw new Error('That name is too long.')
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(tripDate)||Number.isNaN(Date.parse(`${tripDate}T00:00:00Z`)))throw new Error('Choose the date of the launch.')
+  if(!['am','pm'].includes(tripSlot))throw new Error('Choose the AM or PM trip.')
+  const { data,error }=await adminClient.from('crew_launches')
+    .insert({ person_name:personName, trip_date:tripDate, trip_slot:tripSlot, note, created_by:safeUuid(userId) })
+    .select()
+    .single()
+  if(error){
+    if(isUniqueViolation(error))throw new Error(`${personName} already has a launch on the ${tripSlot.toUpperCase()} trip that day.`)
+    throw new Error(error.message||'Could not book the launch.')
+  }
+  return { launch:data }
+}
+
+const deleteCrewLaunch=async(id:string)=>{
+  const { data,error }=await adminClient.from('crew_launches').delete().eq('id',id).select('id')
+  if(error)throw new Error(error.message||'Could not remove the launch.')
+  if(!data?.length)throw new Error('That launch was already removed.')
+  return { success:true }
+}
+
 const buildLifecycleTaskBlueprints=(booking:Json,{ hasOperator, hasResources }:{ hasOperator:boolean, hasResources:boolean })=>{
   const status=normalizeText(booking.status)
   const paymentStatus=normalizeText(booking.payment_status)
@@ -4928,6 +4957,22 @@ const upsertEngineRow=async(table:string,payload:Json,allowedFields:string[])=>{
   return { success:true, id:data.id }
 }
 
+// Every row of a query, one page at a time. PostgREST returns at most 1,000 rows per request, and the
+// console's reports, calendar and balances need every booking and payment, not the newest few hundred.
+// Pages until one comes back empty, so a lower server row cap still reads everything.
+const BOOTSTRAP_PAGE_ROWS=1000
+const selectEveryRow=async(build:()=>any,max=50000)=>{
+  const data:Json[]=[]
+  while(data.length<max){
+    const { data:page,error }=await build().range(data.length,Math.min(data.length+BOOTSTRAP_PAGE_ROWS,max)-1)
+    if(error)return { data, error }
+    if(!page?.length)break
+    data.push(...page)
+  }
+  return { data, error:null }
+}
+const safeEveryRow=async<T>(build:()=>any,max=50000)=>safeTableSelect<T>(selectEveryRow(build,max),[])
+
 const fetchAdminBootstrap=async(user:Json,profile:Json)=>{
   const permissions=resolveProfilePermissions(profile)
   const queueSettings=await getSettingValue('queue',DEFAULT_QUEUE_SETTINGS)
@@ -4936,14 +4981,14 @@ const fetchAdminBootstrap=async(user:Json,profile:Json)=>{
     void processDueSystemJobs().catch(()=>{})
   }
   void syncAllReconciliationRecords(String(user.id || '')).catch(()=>{})
-  const [bookingsResult,customersResult,paymentsResult,services,settings,emailTemplates,automationRules,portalSettings,integrationSettings,reportingSettings,opsTemplates,bookingFields,brands,schedules,dateRules,blackoutDates,coupons,vouchers,agents,operators,bookingAgents,bookingOperators,bookingDiscounts,resources,resourceAllocations,invoices,officeInvoices,refunds,paymentTransactions,webhookEndpoints,supportedLanguages,supportedCurrencies,customerAccounts,calendarConnections,emailLogs,statusHistory,adminNotes,bookingTasks,bookingDocuments,bookingMemories,portalRequests,staffDirectory,staffDutyAssignments,documentVersionsRaw,portalSessions,systemJobs,healthEvents,reconciliationRecords,crewMembers]=await Promise.all([
-    adminClient
+  const [bookingsResult,customersResult,paymentsResult,services,settings,emailTemplates,automationRules,portalSettings,integrationSettings,reportingSettings,opsTemplates,bookingFields,brands,schedules,dateRules,blackoutDates,coupons,vouchers,agents,operators,bookingAgents,bookingOperators,bookingDiscounts,resources,resourceAllocations,invoices,officeInvoices,refunds,paymentTransactions,webhookEndpoints,supportedLanguages,supportedCurrencies,customerAccounts,calendarConnections,emailLogs,statusHistory,adminNotes,bookingTasks,bookingDocuments,bookingMemories,portalRequests,staffDirectory,staffDutyAssignments,documentVersionsRaw,portalSessions,systemJobs,healthEvents,reconciliationRecords,crewMembers,crewLaunches]=await Promise.all([
+    selectEveryRow(()=>adminClient
       .from('bookings')
       .select('id,reference,brand_code,status,payment_status,preferred_date,confirmed_date,quantity,adult_quantity,child_quantity,infant_quantity,total_amount,currency_code,amount_due_now,amount_due_later,source,customer_notes,cancellation_reason,metadata,created_at,updated_at,updated_by,customer_id,service_id,customers(full_name,email,phone),services(name,slug)')
       .order('created_at',{ascending:false})
-      .limit(600),
+      .order('id',{ascending:true})),
     adminClient.from('customers').select('id,full_name,email,phone,metadata,created_at,updated_at').order('created_at',{ascending:false}).limit(600),
-    adminClient.from('payments').select('id,booking_id,provider,status,amount,amount_received,currency_code,provider_reference,external_checkout_url,paid_at,metadata,created_at').order('created_at',{ascending:false}).limit(400),
+    selectEveryRow(()=>adminClient.from('payments').select('id,booking_id,provider,status,amount,amount_received,currency_code,provider_reference,external_checkout_url,paid_at,metadata,created_at').order('created_at',{ascending:false}).order('id',{ascending:true})),
     fetchServices({includeInactive:true}),
     getSettingValue('config',{
       currency:'NAD',
@@ -4998,7 +5043,7 @@ const fetchAdminBootstrap=async(user:Json,profile:Json)=>{
     safeTableSelect<Json>(adminClient.from('invoices').select('*').order('created_at',{ascending:false}).limit(400)),
     safeTableSelect<Json>(adminClient.from('office_invoices').select('*').order('created_at',{ascending:false}).limit(300)),
     safeTableSelect<Json>(adminClient.from('refunds').select('*').order('created_at',{ascending:false}).limit(300)),
-    safeTableSelect<Json>(adminClient.from('payment_transactions').select('*').order('created_at',{ascending:false}).limit(300)),
+    safeEveryRow<Json>(()=>adminClient.from('payment_transactions').select('*').order('created_at',{ascending:false}).order('id',{ascending:true})),
     safeTableSelect<Json>(adminClient.from('webhook_endpoints').select('*').order('created_at',{ascending:false})),
     safeTableSelect<Json>(adminClient.from('supported_languages').select('*').order('code',{ascending:true})),
     safeTableSelect<Json>(adminClient.from('supported_currencies').select('*').order('code',{ascending:true})),
@@ -5018,7 +5063,8 @@ const fetchAdminBootstrap=async(user:Json,profile:Json)=>{
     safeTableSelect<Json>(adminClient.from('system_jobs').select('*').order('created_at',{ascending:false}).limit(200)),
     safeTableSelect<Json>(adminClient.from('system_health_events').select('*').order('created_at',{ascending:false}).limit(200)),
     safeTableSelect<Json>(adminClient.from('reconciliation_records').select('*').order('created_at',{ascending:false}).limit(400)),
-    safeTableSelect<Json>(adminClient.from('crew_members').select('*').order('name',{ascending:true}))
+    safeTableSelect<Json>(adminClient.from('crew_members').select('*').order('name',{ascending:true})),
+    safeEveryRow<Json>(()=>adminClient.from('crew_launches').select('*').order('trip_date',{ascending:false}).order('id',{ascending:true}))
   ])
   if(bookingsResult.error)throw bookingsResult.error
   if(customersResult.error)throw customersResult.error
@@ -5202,6 +5248,7 @@ const fetchAdminBootstrap=async(user:Json,profile:Json)=>{
     staff_directory:canSeeBookings ? staffDirectory : [],
     staff_duty_assignments:canSeeBookings ? staffDutyAssignments : [],
     crew_members:canSeeBookings ? crewMembers : [],
+    crew_launches:canSeeBookings ? crewLaunches : [],
     lifecycle_rules:BOOKING_STATUS_TRANSITIONS,
     system_jobs:canSeeHealth ? systemJobs : [],
     health_events:canSeeHealth ? healthEvents : [],
@@ -6482,6 +6529,13 @@ Deno.serve(async request=>{
       if(request.method==='PATCH'&&id==='crew'&&subresource){
         requireSkybookPermission(adminProfile,'bookings')
         return json(200,await updateCrewMember(subresource,requestBody))
+      }
+
+      if(id==='crew-launches'&&((request.method==='POST'&&!subresource)||(request.method==='DELETE'&&subresource))){
+        if(!hasSkybookPermission(adminProfile,'bookings')&&!hasSkybookPermission(adminProfile,'reports'))throw new Error('You do not have access to book launches.')
+        return request.method==='POST'
+          ? json(201,await saveCrewLaunch(requestBody,user.id))
+          : json(200,await deleteCrewLaunch(subresource))
       }
 
       if(request.method==='POST'&&id==='duty-assignments'&&!subresource){
