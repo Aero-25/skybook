@@ -5806,7 +5806,7 @@ const buildSiteAnalytics=async(brandCode:string,fromDate:string,toDate:string)=>
   })).sort((a,b)=>b.count-a.count||b.revenue-a.revenue)
 
   // Bookings taken by staff: where the guest said they heard about the business.
-  const deskBookings=bookings.filter((booking:Json)=>isLive(booking) && !isWebsiteBooking(booking))
+  const deskBookings=bookings.filter((booking:Json)=>isLive(booking) && !isSiteFormBooking(booking))
   const heard=new Map<string,{ count:number, revenue:number }>()
   for(const booking of deskBookings){
     const key=normalizeText(metaOf(booking).heard_about)
